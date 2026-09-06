@@ -342,6 +342,44 @@ def _remove_section_locked(section, path):
     _write(path, lines)
     return True
 
+# ---------------- per-model eviction policy ----------------
+# Stored in config.json (NOT models.ini): the ini is handed straight to the
+# router's parser, which maps every section key to child argv, so an unknown
+# key would break the child at load. config.json is the fork's own store.
+_EVICTION_PRIORITIES = ("normal", "low", "never")
+
+def get_eviction_policy(model_id):
+    """{priority, idle_secs} for a model; defaults when nothing is stored.
+    priority: 'normal' | 'low' (evict first) | 'never' (always-resident).
+    idle_secs: None = use the global eviction_idle_secs default."""
+    pol = (load().get("eviction_policy") or {}).get(model_id) or {}
+    return {"priority": pol.get("priority") or "normal",
+            "idle_secs": pol.get("idle_secs")}
+
+def set_eviction_policy(model_id, priority, idle_secs=None):
+    """Set (or clear, priority=None) a model's eviction policy. Validates
+    before writing; raises ValueError on bad input. Returns the stored map."""
+    if priority is not None and priority not in _EVICTION_PRIORITIES:
+        raise ValueError(f"priority must be one of {', '.join(_EVICTION_PRIORITIES)}")
+    if idle_secs is not None:
+        if not isinstance(idle_secs, int) or isinstance(idle_secs, bool) \
+           or not (0 <= idle_secs <= 86400):
+            raise ValueError("idle_secs must be an int in 0..86400")
+
+    def _edit(c):
+        pol = c.setdefault("eviction_policy", {})
+        if priority is None:
+            pol.pop(model_id, None)
+        else:
+            entry = {"priority": priority}
+            if idle_secs is not None:
+                entry["idle_secs"] = idle_secs
+            pol[model_id] = entry
+        return pol.get(model_id)
+
+    mutate(_edit)
+    return get_eviction_policy(model_id)
+
 # ---------------- knob presets ----------------
 
 def get_presets():
