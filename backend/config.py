@@ -68,6 +68,17 @@ DEFAULTS = {
     "vram_bandwidths":      {},   # optional {vram_bw,ram_bw,disk_bw} GB/s overrides (empty = presets/defaults)
     "vram_predict_enabled": True, # compute vramwise placement/tok-s estimates (offline; Discover only on expand)
     "docs_dir":      "",                        # "" = <ROOT>/docs/content
+    # ---- VRAM-pressure auto-eviction (llama-swap-type relief) ----
+    # The watcher (stats.py poller) evicts idle resident models when the VRAM
+    # pool crosses eviction_pool_pct; victims idle past their idle threshold
+    # and outside their cooldown. The swap proxy (swap_proxy.py) applies the
+    # same policy synchronously at request time when enabled.
+    "eviction_enabled": True,                 # master switch for watcher + proxy relief
+    "eviction_pool_pct": 90,                  # relief triggers above this % of total VRAM
+    "eviction_idle_secs": 600,                # default min idle secs before a model is evictable
+    "eviction_cooldown_secs": 300,            # no re-eval of a model for this long after eviction
+    "proxy_enabled": False,                   # client-facing swap proxy (off = router direct)
+    "proxy_port": 8081,                       # proxy bind port when proxy_enabled
 }
 
 def load():

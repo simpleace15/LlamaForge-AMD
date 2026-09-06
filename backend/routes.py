@@ -1376,6 +1376,27 @@ def _v_models_max(v):
 def _v_dirs(v):
     return v if isinstance(v, list) and all(isinstance(x, str) for x in v) else None
 
+def _v_boolish(v):
+    """Accept real bools plus the truthy/falsy strings a <select> sends
+    ("true"/"false"/"on"/"off"/"1"/"0"/"yes"/"no"). Anything else -> None."""
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, str):
+        s = v.strip().lower()
+        if s in ("true", "on", "1", "yes"):  return True
+        if s in ("false", "off", "0", "no"): return False
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return bool(v)
+    return None
+
+def _v_pct(v):
+    """Pool-usage threshold as an integer percent 10..100."""
+    return v if isinstance(v, int) and not isinstance(v, bool) and 10 <= v <= 100 else None
+
+def _v_secs(v):
+    """Idle/cooldown window in seconds: 0 (never idle-triggered) .. 24h."""
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 86400 else None
+
 def _v_bandwidths(v):
     """{vram_bw,ram_bw,disk_bw} -> GB/s. Only those keys, each a positive number.
     An empty dict is valid and clears all overrides (back to presets/defaults)."""
@@ -1407,6 +1428,13 @@ CONFIG_WRITABLE = {
     "anthropic_shim_enabled":  _v_bool,
     "vram_bandwidths":         _v_bandwidths,
     "vram_predict_enabled":    _v_bool,
+    # VRAM-pressure auto-eviction
+    "eviction_enabled":        _v_boolish,
+    "eviction_pool_pct":       _v_pct,
+    "eviction_idle_secs":      _v_secs,
+    "eviction_cooldown_secs":  _v_secs,
+    "proxy_enabled":           _v_boolish,
+    "proxy_port":              _v_port,
 }
 
 
