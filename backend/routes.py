@@ -851,6 +851,48 @@ def get_stats(req):
     return 200, stats.TRACKER.summary()
 
 
+def get_eviction(req):
+    """Watcher status for the dashboard: last decision, cooldowns, audit trail."""
+    import eviction_watcher
+    return 200, eviction_watcher.status()
+
+
+def post_eviction_policy(req):
+    """Per-model eviction policy (priority + optional idle override).
+
+    body: {model, priority: normal|low|never|"" (clear), idle_secs: int|"" }
+    Empty priority + empty idle_secs clears the model's entry entirely.
+    """
+    import eviction_watcher
+    mid = req.body.get("model", "")
+    if not mid:
+        raise ApiError(400, "missing model")
+    priority = req.body.get("priority") or None
+    idle_raw = req.body.get("idle_secs")
+    idle_secs = None
+    if idle_raw not in (None, ""):
+        try:
+            idle_secs = int(idle_raw)
+        except (TypeError, ValueError):
+            raise ApiError(400, "idle_secs must be an integer")
+    try:
+        out = config.set_eviction_policy(mid, priority, idle_secs=idle_secs)
+    except ValueError as e:
+        raise ApiError(400, str(e))
+    # a policy change only needs the ini re-read if it also changed keys the
+    # router sees; eviction policy is fork-side only, so no router touch.
+    import eviction_watcher as _w
+    _w._last_plan["reason"] = "policy updated"   # reflect change on next status poll
+    return 200, {"ok": True, "model": mid, "policy": out}
+
+
+def post_eviction_tick(req):
+    """Manual watcher pass (UI 'check now' button; also handy for validation)."""
+    import eviction_watcher
+    plan = eviction_watcher.tick()
+    return 200, {"ok": True, "evict": plan.evict, "reason": plan.reason}
+
+
 def get_scan_missing(req):
     ini = config.read_sections()
     st, data = router("/models")
@@ -1742,6 +1784,7 @@ GET_ROUTES = {
     "/api/hub/progress":      get_hub_progress,
     "/api/router/log":        get_router_log,
     "/api/stats":             get_stats,
+    "/api/eviction":          get_eviction,
     "/api/scan/missing":      get_scan_missing,
     "/api/network":           get_network,
     "/api/vllm/log":          get_vllm_log,
@@ -1794,6 +1837,8 @@ POST_ROUTES = {
     "/api/hub/resume":          post_hub_resume,
     "/api/hub/add":             post_hub_add,
     "/api/stats/reset":         post_stats_reset,
+    "/api/eviction/policy":     post_eviction_policy,
+    "/api/eviction/tick":       post_eviction_tick,
     "/api/config":              post_config,
     "/api/network":             post_network,
     "/api/engine/switch":       post_engine_switch,

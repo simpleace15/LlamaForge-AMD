@@ -340,6 +340,17 @@ def main():
     except Exception:
         pass
     stats.TRACKER.start()   # background usage poller
+    try:                    # VRAM-pressure watcher (no-op when eviction disabled)
+        import eviction_watcher
+        eviction_watcher._inject(
+            pool_usage=eviction_watcher.pool_usage,
+            router_models=lambda: routes.router("/models"),
+            unload=lambda mid: routes.router("/models/unload", "POST",
+                                             {"model": mid}),
+            clock=__import__("time").time)
+        eviction_watcher.start()
+    except Exception:
+        pass
     try:                    # optional tray icon (no-op unless pystray+pillow present)
         import tray
         if tray.available():
