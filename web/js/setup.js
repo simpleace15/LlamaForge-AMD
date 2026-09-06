@@ -92,6 +92,21 @@ export async function loadSetup() {
         </select></span></div>
       <div class="note">The selected model loads automatically once the router is ready after launch &mdash; handy for always-on setups. An optional tray icon (loaded-model count, quick open) is available if you <b>pip install pystray pillow</b>; without them LlamaForge stays pure-stdlib.</div>
     </div>
+    <div class="card"><h3>VRAM-Pressure Auto-Eviction</h3>
+      <div class="kv"><span class="k">pressure watcher</span>
+        <span class="v"><label style="font-size:11px;color:var(--dim)"><input type="checkbox" id="evict-on" ${cfgOf().eviction_enabled?"checked":""}> enabled</label></span></div>
+      <div class="kv"><span class="k">relief threshold</span>
+        <span class="v"><input id="evict-pct" type="number" min="10" max="100" step="1" value="${esc(String(cfgOf().eviction_pool_pct ?? 90))}" style="background:var(--inset);border:1px solid var(--hair);color:var(--ink);font-family:var(--mono);font-size:12px;padding:6px;width:70px"> % of VRAM pool <button id="evict-save">Save</button></span></div>
+      <div class="kv"><span class="k">default idle window</span>
+        <span class="v"><input id="evict-idle" type="number" min="0" max="86400" step="30" value="${esc(String(cfgOf().eviction_idle_secs ?? 600))}" style="background:var(--inset);border:1px solid var(--hair);color:var(--ink);font-family:var(--mono);font-size:12px;padding:6px;width:90px"> seconds</span></div>
+      <div class="kv"><span class="k">eviction cooldown</span>
+        <span class="v"><input id="evict-cool" type="number" min="0" max="86400" step="30" value="${esc(String(cfgOf().eviction_cooldown_secs ?? 300))}" style="background:var(--inset);border:1px solid var(--hair);color:var(--ink);font-family:var(--mono);font-size:12px;padding:6px;width:90px"> seconds</span></div>
+      <div class="kv"><span class="k">swap proxy (llama-swap style)</span>
+        <span class="v"><label style="font-size:11px;color:var(--dim)"><input type="checkbox" id="proxy-on" ${cfgOf().proxy_enabled?"checked":""}> enabled</label>
+        <input id="proxy-port" type="number" min="1" max="65535" step="1" value="${esc(String(cfgOf().proxy_port ?? 8081))}" style="background:var(--inset);border:1px solid var(--hair);color:var(--ink);font-family:var(--mono);font-size:12px;padding:6px;width:90px"> port <button id="proxy-save">Save</button></span></div>
+      <div class="note">When the VRAM pool crosses the threshold, the watcher evicts models that have been idle past their window (per-model <b>eviction priority</b> on the Models tab controls who's first and who's protected). Unloaded models reload automatically on their next request. The swap proxy is stricter: it sits in front of the router and makes room <i>before</i> a load, so a request never fails for VRAM reasons &mdash; enable it, restart the panel, and point clients at its port.</div>
+      <div class="actions" style="margin-top:10px"><button class="ghost" id="evict-tick">Check Now</button><span class="msg" id="evict-msg"></span></div>
+    </div>
     <div class="card"><h3>Network Access</h3>
       <div class="kv"><span class="k">router status</span><span class="v ${net.router_running?'ok':'bad'}">${net.router_running?"running":"not running"}</span></div>
       <div class="kv"><span class="k">currently bound to</span><span class="v">${esc(net.host)}:${esc(net.port)}${net.host!=="127.0.0.1"?" (LAN-accessible)":" (local only)"}</span></div>
@@ -151,6 +166,45 @@ export async function loadSetup() {
     if (!Number.isInteger(val) || val < 1 || val > 16) { toast("max resident models must be 1–16", "err"); return; }
     const r = await api("/api/config", {models_max: val});
     toast(r.ok ? `Max resident models: ${val} (applies on router restart)` : "save failed", r.ok ? "ok" : "err");
+  };
+  // ---- VRAM-pressure auto-eviction knobs ----
+  const evictOn = $("#evict-on");
+  if (evictOn) evictOn.onchange = async () => {
+    const r = await api("/api/config", {eviction_enabled: evictOn.checked ? "true" : "false"});
+    toast(r.ok ? (evictOn.checked ? "Pressure watcher ON" : "Pressure watcher OFF") : "save failed", r.ok ? "ok" : "err");
+  };
+  const evictSave = $("#evict-save");
+  if (evictSave) evictSave.onclick = async () => {
+    const pct = Number($("#evict-pct").value);
+    const idle = Number($("#evict-idle").value);
+    const cool = Number($("#evict-cool").value);
+    if (!Number.isInteger(pct) || pct < 10 || pct > 100) { toast("relief threshold must be 10–100", "err"); return; }
+    if (!Number.isInteger(idle) || idle < 0 || idle > 86400) { toast("idle window must be 0–86400 seconds", "err"); return; }
+    if (!Number.isInteger(cool) || cool < 0 || cool > 86400) { toast("cooldown must be 0–86400 seconds", "err"); return; }
+    const r = await api("/api/config", {eviction_pool_pct: pct, eviction_idle_secs: idle, eviction_cooldown_secs: cool});
+    toast(r.ok ? `Eviction: >${pct}% pool, idle ≥ ${idle}s, cooldown ${cool}s` : "save failed", r.ok ? "ok" : "err");
+  };
+  const evictTick = $("#evict-tick");
+  if (evictTick) evictTick.onclick = async () => {
+    const msg = $("#evict-msg");
+    try {
+      const r = await api("/api/eviction/tick", {});
+      if (msg) msg.textContent = r.evict && r.evict.length ? `evicted: ${r.evict.join(", ")}` : (r.reason || "nothing to do");
+    } catch (e) { if (msg) msg.textContent = "check failed"; }
+  };
+  const proxyOn = $("#proxy-on");
+  if (proxyOn) proxyOn.onchange = async () => {
+    const port = Number($("#proxy-port").value);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) { toast("proxy port must be 1–65535", "err"); return; }
+    const r = await api("/api/config", {proxy_enabled: proxyOn.checked ? "true" : "false", proxy_port: port});
+    toast(r.ok ? (proxyOn.checked ? `Swap proxy ON (port ${port}, starts on panel restart)` : "Swap proxy OFF") : "save failed", r.ok ? "ok" : "err");
+  };
+  const proxySave = $("#proxy-save");
+  if (proxySave) proxySave.onclick = async () => {
+    const port = Number($("#proxy-port").value);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) { toast("proxy port must be 1–65535", "err"); return; }
+    const r = await api("/api/config", {proxy_port: port});
+    toast(r.ok ? `Proxy port: ${port} (applies on panel restart)` : "save failed", r.ok ? "ok" : "err");
   };
   const amdBackendApply = $("#amd-backend-apply");
   if (amdBackendApply) amdBackendApply.onclick = async () => {

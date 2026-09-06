@@ -157,6 +157,7 @@ function editor(m) {
   return `<div class="ed-live">${editorLive(m)}</div>
     <div class="toolbar ed-tools">
       ${amdBackendSelect(m)}
+      ${evictionSelect(m)}
       <input class="search" data-knobfilter placeholder="${esc(placeholder)}">
       <span class="chip ${onlySet?"on":""}" data-onlyset>Only set</span>
     </div>
@@ -166,6 +167,19 @@ function editor(m) {
       <span class="msg" data-msg></span>
     </div>
     <div class="ed-note">${editorNote(m)}</div>`;
+}
+/* Per-model eviction priority selector (fork-side config, no ini keys).
+   Writes through /api/eviction/policy; "normal" with no idle override clears
+   the stored entry. The watcher/proxy read this at decision time. */
+function evictionSelect(m) {
+  if (m.backend === "vllm") return "";
+  const pol = (S.STATE && S.STATE.eviction_policy && S.STATE.eviction_policy[m.id]) || {};
+  const prio = pol.priority || "normal";
+  return `<select data-eviction="${esc(m.id)}" title="VRAM-pressure eviction: low = evict first under pressure; never = always-resident (protected); normal = default idle window. Applies immediately (no reload needed).">
+    <option value="normal" ${prio==="normal"?"selected":""}>Evict: normal</option>
+    <option value="low" ${prio==="low"?"selected":""}>Evict: low (first)</option>
+    <option value="never" ${prio==="never"?"selected":""}>Evict: never (protected)</option>
+  </select>`;
 }
 /* Per-model AMD backend selector (llama.cpp only). Writes device= plus the
    backend's benchmark-tuned flags into the model's ini section via
@@ -640,7 +654,7 @@ export function initModels() {
   // benchmark flags into the ini and reloads the model if it was loaded)
   document.addEventListener("change", async e => {
     const sel = e.target.closest("#view-models [data-amd-backend]");
-    if (!sel) return;
+    if (sel) {
     const modelId = sel.dataset.amdBackend, backend = sel.value;
     sel.disabled = true;
     try {
@@ -652,6 +666,17 @@ export function initModels() {
       } else toast(r.error || "backend change failed", "err");
     } catch (err) { toast("Backend change failed: " + err, "err"); }
     sel.disabled = false;
+    return;
+    }
+    const ev = e.target.closest("#view-models [data-eviction]");
+    if (ev) {
+      const modelId = ev.dataset.eviction, priority = ev.value;
+      try {
+        const r = await api("/api/eviction/policy", {model: modelId, priority});
+        if (r.ok) toast(`Eviction priority "${priority}" set for ${modelId}`, "ok");
+        else toast(r.error || "policy change failed", "err");
+      } catch (err) { toast("Policy change failed: " + err, "err"); }
+    }
   });
 
   // keyboard map: 1-7 tabs, / search, j/k or arrows navigate, Enter expand,

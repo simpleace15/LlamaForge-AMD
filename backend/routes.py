@@ -391,8 +391,14 @@ def model_state():
                            "device": ini[name].get("device", ""),
                            "file_gib": _file_gib(ini[name].get("model"))})
     models.sort(key=lambda m: (m["status"] != "loaded", m["id"]))
+    # per-model eviction policy for the editor's selector (fork-side only)
+    try:
+        evpol = (cfg().get("eviction_policy") or {})
+    except Exception:
+        evpol = {}
     return {"models": models, "global": glob,
-            "resident_warning": resident_set_warning()}
+            "resident_warning": resident_set_warning(),
+            "eviction_policy": evpol}
 
 
 def _file_gib(path):
