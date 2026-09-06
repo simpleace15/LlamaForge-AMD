@@ -56,9 +56,10 @@ The tab also surfaces `hardware.recommend()`'s detected CPU/GPU (shared with the
 | PATH refresh after install | `osplat.refresh_path()` | Windows-only; re-reads PATH from the registry so a just-installed tool is detected without a restart. |
 | Registry prune | `POST /api/scan/prune` | Removes a `models.ini` section only if its `model` file no longer exists on disk; unloads it from the router first if loaded. |
 | Auto-load | `config.json: auto_load_model` | Model ID to load automatically once the router is ready after launch. |
+| VRAM-pressure eviction | Setup → "VRAM-Pressure Auto-Eviction" card | Watcher toggle, relief threshold, idle window, cooldown, swap-proxy toggle + port, and a manual "Check Now" (`POST /api/eviction/tick`). See [VRAM-Pressure Auto-Eviction](eviction.md). |
 
 ## Troubleshooting
 
 If **Install** doesn't appear for a missing tool, no supported package manager was found for your OS (Windows without winget or choco, macOS without Homebrew) — use the tool's download URL shown next to it instead. If a Windows install reports "winget failed" then falls through to choco, check the combined output shown in the toast/log for the underlying error (often a source-agreement prompt or an already-installed conflicting version). If the drive scan finds nothing on Windows, confirm your models sit on a fixed (non-removable, non-network) drive — `list_drives()` skips those by design. If **Check for deleted models** reports an entry you know still exists, verify the `model` path in `models.ini` matches the file's real location; a moved file reads as "deleted" until you re-scan and re-apply it.
 
-See also [Build & Update](build.md) for the same hardware detection used to pick CMake flags, and [vLLM Backend](vllm.md) for the WSL2 install flow shown at the bottom of this tab on Windows.
+See also [Build & Update](build.md) for the same hardware detection used to pick CMake flags, [vLLM Backend](vllm.md) for the WSL2 install flow shown at the bottom of this tab on Windows, and [VRAM-Pressure Auto-Eviction](eviction.md) for the knobs in the eviction card.

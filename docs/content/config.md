@@ -50,8 +50,14 @@ order: 1
 | `vram_bandwidths` | object | `{}` | Optional `{vram_bw, ram_bw, disk_bw}` GB/s overrides for the VRAM-fit estimate; empty uses GPU presets/defaults. |
 | `vram_predict_enabled` | bool | `True` | Whether the offline VRAM-fit/tok-s estimate is computed (Discover, on expand). |
 | `docs_dir` | string | `""` | Directory the in-app docs viewer reads from. Empty string resolves to `<repo root>/docs/content`. |
+| `eviction_enabled` | bool | `True` | Master switch for VRAM-pressure auto-eviction (watcher + swap-proxy relief). |
+| `eviction_pool_pct` | int (10–100) | `90` | Relief triggers when pool usage exceeds this percent of total VRAM. |
+| `eviction_idle_secs` | int (0–86400) | `600` | Default minimum idle seconds before a resident model is evictable. Per-model overrides via `/api/eviction/policy`. |
+| `eviction_cooldown_secs` | int (0–86400) | `300` | After an eviction, a model is skipped for this long (anti-flapping). |
+| `proxy_enabled` | bool | `False` | Swap proxy in front of the router (llama-swap-style sync relief). Restart the panel to bind the port. |
+| `proxy_port` | int (1–65535) | `8081` | Port the swap proxy listens on when enabled. |
 
-38 keys total, matching `DEFAULTS` in `backend/config.py`.
+45 keys total, matching `DEFAULTS` in `backend/config.py`.
 
 ## Loading and saving
 

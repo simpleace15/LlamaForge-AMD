@@ -85,6 +85,9 @@ These are the endpoints external coding agents (Claude Code, Codex, etc.) talk t
 | GET | `/api/router/log` | Tail of the router's log. |
 | GET | `/api/stats` | Usage stats summary. |
 | POST | `/api/stats/reset` | Reset usage stats. |
+| GET | `/api/eviction` | Watcher status: last decision, cooldown map, audit trail (last 50 entries from `logs/evictions.jsonl`). |
+| POST | `/api/eviction/policy` | Set/clear a model's eviction policy: `{"model", "priority": "normal"|"low"|"never"|"", "idle_secs"?}` (empty priority + empty idle_secs clears). Stored in `config.json` (`eviction_policy`), never in models.ini. |
+| POST | `/api/eviction/tick` | Run one watcher pass immediately (returns the plan that was executed). |
 | POST | `/api/config` | Merge the request body into `config.json` and save. |
 
 > [!NOTE]

@@ -8,6 +8,12 @@ order: 1
 
 This page summarizes the most recent additions to LlamaForge. Each entry links to the full reference for that capability. For the longer-term direction, see the project's `ROADMAP.md`.
 
+## VRAM-pressure auto-eviction (llama-swap-style)
+
+LlamaForge now watches the VRAM pool, not just the resident-model count: when usage crosses your threshold (default >90 %), a background watcher evicts models that have been idle past their window (default 10 min) — biggest VRAM win first, protected models untouched — and unloaded models reload automatically on their next request. Optional **swap proxy** makes room *before* a load so a request never fails for VRAM reasons (llama-swap semantics; off by default, one toggle + client repoint). Per-model **Evict: normal / low / never** selectors live in the Models editor, every decision lands in `logs/evictions.jsonl`, and both triggers share one policy engine.
+
+See [VRAM-Pressure Auto-Eviction](eviction.md).
+
 ## ik_llama as a second llama-family engine
 
 The Build tab now builds and drives **ik_llama.cpp** alongside stock llama.cpp, switched with one control (`POST /api/engine/switch`). The switch is gated on a capability probe: a binary whose `llama-server` lacks router mode (`--models-preset`) is refused with an explanation rather than taking the router down, and ik_llama keeps its own `models.ini` registry (a `-ikllama` sibling of the main one). Per-model tuning comes along automatically because the knob schema is parsed from whichever binary is active.

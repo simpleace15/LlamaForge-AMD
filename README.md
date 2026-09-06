@@ -175,6 +175,11 @@ switch between ROCm and Vulkan at runtime — no rebuild, no second container.
   the next request — this is what keeps a 62 GB agent model at full speed
   while a voice model sits idle (upstream feature, llama.cpp PR #18228;
   "sleeping" children show as such in `/props` and the model list).
+- **VRAM-pressure auto-eviction on top.** The watcher evicts idle models
+  when the *pool* crosses your threshold (default >90 %), protected models
+  (`Evict: never`) are never touched, and an optional swap proxy makes room
+  before a load so a request never fails for VRAM reasons. Audit trail in
+  `logs/evictions.jsonl`. See docs → [VRAM-Pressure Auto-Eviction](docs/content/eviction.md).
 - **No `AMDGPU_TARGETS`** for Vulkan — that's HIP-specific. Vulkan builds need
   only `GGML_VULKAN=ON`.
 - **No `/dev/kfd`** for Vulkan — it uses only the DRM render nodes
