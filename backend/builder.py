@@ -3,10 +3,13 @@
 Runs the build in a background thread, streaming output to a log file the UI
 polls. Backs up prior binaries before overwriting so a bad build is reversible.
 """
-import os, shutil, subprocess, threading, time, datetime, re
+import os, shutil, subprocess, threading, time, datetime, json, re
+import urllib.request, urllib.error
 
 UPDATE_TTL      = 900   # seconds a successful upstream check stays cached
 UPDATE_TTL_FAIL = 60    # failed fetches retry sooner, but never per-click
+GH_API_TTL      = 900   # same cache contract, GitHub-API path (prebuilt installs)
+GH_API_TTL_FAIL = 60
 
 class BuildManager:
     def __init__(self, log_dir, log_name="build", on_built=None):
@@ -22,6 +25,8 @@ class BuildManager:
         self.state = {"running": False, "phase": "idle", "returncode": None,
                       "started": None, "finished": None}
         self._upd_cache = {}   # (src, remote_branch) -> (checked_at, result)
+        self._gh_cache = {}    # (repo,) -> (checked_at, result) — GitHub-API path
+        self._cmp_cache = {}   # (repo, base_sha) -> (checked_at, result) — compare API
 
     # ---- git introspection ----
     def _git(self, src, *args, timeout=60):
@@ -67,6 +72,115 @@ class BuildManager:
         except ValueError: behind = 0
         return {"ok": True, "behind": behind,
                 "latest": {"hash": lh, "subject": ls}, "up_to_date": behind == 0}
+
+    # ---- upstream check without a git checkout (prebuilt installs) ----
+
+    def check_latest_ref(self, repo, force=False, now=None):
+        """Latest commit on a GitHub repo's default branch, via the REST API.
+
+        The AMD container ships a pre-built llama-server and no useful git
+        checkout, so the git-diff path in check_updates() can never answer
+        "is upstream ahead?". This asks GitHub directly and needs nothing on
+        disk. Same TTL contract as check_updates(): unauthenticated API calls
+        are rate-limited (60/h per IP), so the Build tab opening must not hit
+        it on every load.
+        """
+        if not repo:
+            return {"ok": False, "error": "no repo configured"}
+        now = time.time() if now is None else now
+        key = (repo,)
+        hit = self._gh_cache.get(key)
+        if not force and hit:
+            age = now - hit[0]
+            if age < (GH_API_TTL if hit[1].get("ok") else GH_API_TTL_FAIL):
+                return dict(hit[1], cached=True, checked_secs_ago=int(age))
+        res = self._check_latest_ref_fresh(repo)
+        self._gh_cache[key] = (now, res)
+        return dict(res, cached=False, checked_secs_ago=0)
+
+    def _check_latest_ref_fresh(self, repo):
+        url = f"https://api.github.com/repos/{repo}/commits?per_page=1"
+        req = urllib.request.Request(url, headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "LlamaForge-update-check",
+        })
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                data = json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            return {"ok": False, "error": f"github api error {e.code}"}
+        except Exception as e:
+            return {"ok": False, "error": f"github unreachable: {e}"}
+        if not data:
+            return {"ok": False, "error": "repo has no commits"}
+        c = data[0]
+        sha = c.get("sha") or ""
+        meta = c.get("commit") or {}
+        return {"ok": True,
+                "latest": {"hash": sha[:7],
+                           "subject": (meta.get("message") or "").splitlines()[0]
+                                      if (meta.get("message") or "") else "",
+                           "date": (meta.get("committer") or {}).get("date", "")},
+                "up_to_date": True}   # no local checkout to diff against
+
+    def check_compare(self, repo, base_sha, force=False, now=None):
+        """How many commits a base commit trails the repo's default branch,
+        via the compare API — the prebuilt counterpart of
+        `rev-list --count HEAD..origin/master`. HEAD resolves to the default
+        branch, so this works for forks whose default isn't master."""
+        if not repo:
+            return {"ok": False, "error": "no repo configured"}
+        if not base_sha:
+            return {"ok": False, "error": "no build commit"}
+        now = time.time() if now is None else now
+        key = (repo, base_sha)
+        hit = self._cmp_cache.get(key)
+        if not force and hit:
+            age = now - hit[0]
+            if age < (GH_API_TTL if hit[1].get("ok") else GH_API_TTL_FAIL):
+                return dict(hit[1], cached=True, checked_secs_ago=int(age))
+        res = self._check_compare_fresh(repo, base_sha)
+        self._cmp_cache[key] = (now, res)
+        return dict(res, cached=False, checked_secs_ago=0)
+
+    def _check_compare_fresh(self, repo, base_sha):
+        url = f"https://api.github.com/repos/{repo}/compare/{base_sha}...HEAD"
+        req = urllib.request.Request(url, headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "LlamaForge-update-check",
+        })
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                data = json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                # sha not in this repo's history: fork remap, garbage, or history GC
+                return {"ok": False, "error": f"build commit {base_sha[:7]} not found upstream"}
+            return {"ok": False, "error": f"github api error {e.code}"}
+        except Exception as e:
+            return {"ok": False, "error": f"github unreachable: {e}"}
+        return {"ok": True, "behind": int(data.get("ahead_by", 0))}
+
+    def check_prebuilt(self, repo, base_sha, force=False, now=None):
+        """Full upstream check for a prebuilt install: the repo tip plus, when
+        the binary's build commit is known, an exact behind-count. Shaped like
+        check_updates() output so the UI treats both modes alike."""
+        tip = self.check_latest_ref(repo, force=force, now=now)
+        if not tip.get("ok"):
+            return tip
+        out = {"ok": True, "latest": tip["latest"]}
+        if base_sha:
+            cmp = self.check_compare(repo, base_sha, force=force, now=now)
+            if cmp.get("ok"):
+                out.update(behind=cmp["behind"], up_to_date=cmp["behind"] == 0,
+                           build_sha=base_sha)
+            else:
+                out.update(behind=None, up_to_date=None, build_sha=base_sha,
+                           note=cmp["error"])
+        else:
+            out.update(behind=None, up_to_date=None,
+                       note="binary does not report a build commit - showing upstream tip")
+        return out
 
     # ---- build ----
     def _log(self, msg):

@@ -18,7 +18,7 @@ content_type. Raising ApiError(status, message) produces {"error": message}.
 Streaming responses (the Anthropic and OpenAI SSE proxies) are not in these
 tables: they write to the socket themselves and stay in server.py.
 """
-import json, os, subprocess, sys, urllib.request, urllib.error, urllib.parse
+import json, os, re, subprocess, sys, urllib.request, urllib.error, urllib.parse
 
 import config, argspec, hardware, osplat, prereqs, scanner, hub, router_ctl, stats
 import autotune, anthropic_shim, agentsetup, wiki, docs
@@ -814,6 +814,44 @@ def _recommend_with_cfg():
                               amd_backend=c.get("amd_backend") or "rocm")
 
 
+_GH_URL_RE = re.compile(r"github\.com[/:]([^/]+)/([^/]+?)(?:\.git)?/?$")
+
+def _gh_repo(remote_url):
+    """owner/name from a GitHub remote URL, or None for non-GitHub remotes.
+    Handles https, ssh (git@host:owner/repo.git) and a trailing slash/suffix."""
+    m = _GH_URL_RE.search(remote_url or "")
+    return f"{m.group(1)}/{m.group(2)}" if m else None
+
+_BIN_COMMIT_CACHE = {}   # bin_path -> (mtime, sha); --version spawns add up
+
+def _binary_build_commit(bin_path):
+    """Build commit a llama-server binary self-reports, or "".
+
+    `llama-server --version` prints `version: vX (build N, commit <sha>)`
+    (llama_print_build_info, to stderr). This is what makes an exact
+    behind-count possible for prebuilt installs with no source checkout.
+    Cached by mtime: a rebuilt/replaced binary invalidates itself.
+    """
+    if not bin_path or not os.path.isfile(bin_path):
+        return ""
+    try:
+        mtime = os.path.getmtime(bin_path)
+    except OSError:
+        return ""
+    hit = _BIN_COMMIT_CACHE.get(bin_path)
+    if hit and hit[0] == mtime:
+        return hit[1]
+    try:
+        p = subprocess.run([bin_path, "--version"],
+                           capture_output=True, text=True, timeout=10)
+    except Exception:
+        return ""
+    m = re.search(r"commit ([0-9a-f]{7,40})", (p.stdout or "") + (p.stderr or ""))
+    sha = m.group(1) if m else ""
+    _BIN_COMMIT_CACHE[bin_path] = (mtime, sha)
+    return sha
+
+
 def get_build_info(req):
     c = cfg()
     target = req.q("target") or "llamacpp"
@@ -822,14 +860,40 @@ def get_build_info(req):
         src = c.get("ik_llama_src", "")
         remote = c.get("ik_llama_git_remote", "https://github.com/ikawrakow/ik_llama.cpp")
         saved_flags = c.get("ik_llama_cmake_flags", {})
+        image_ref = ""                        # ik_llama ships empty on image builds
     else:
         src = c["llama_src"]
         remote = c.get("git_remote", "https://github.com/ggml-org/llama.cpp")
         saved_flags = c.get("cmake_flags", {})
+        image_ref = c.get("llamacpp_ref", "")
+
+    repo = _gh_repo(remote)
+    # "git" mode means a real buildable checkout (.git + sources): the git
+    # fetch/rev-list diff works and Rebuild can run. Anything less - the AMD
+    # image ships only a compiled llama-server, no source tree - is "prebuilt":
+    # upstream state comes from the GitHub API (binary self-reports its build
+    # commit) and updates happen by rebuilding the image.
+    if (src and os.path.isdir(os.path.join(src, ".git"))
+            and os.path.isfile(os.path.join(src, "CMakeLists.txt"))):
+        mode = "git"
+        updates = builder.check_updates(src, force=req.flag("force"))
+    else:
+        # Prebuilt install (the AMD image ships a binary, no source tree): ask
+        # GitHub how far the binary's own build commit trails upstream.
+        mode = "prebuilt"
+        updates = (
+            builder.check_prebuilt(repo, _binary_build_commit(
+                c.get("server_bin") if target == "llamacpp"
+                else c.get("ik_llama_server_bin", "")),
+                force=req.flag("force"))
+            if repo else {"ok": False, "error": "remote is not a GitHub repo"})
     return 200, {
         "target": target,
+        "mode": mode,
+        "image_built": bool(image_ref),
+        "llamacpp_ref": image_ref,
         "current": builder.current_commit(src),
-        "updates": builder.check_updates(src, force=req.flag("force")),
+        "updates": updates,
         "recommended_flags": _recommend_with_cfg()["cmake_flags"],
         "saved_flags": saved_flags,
         "remote": remote,

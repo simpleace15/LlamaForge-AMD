@@ -43,6 +43,7 @@ DEFAULTS = {
     "amd_gpu_targets": "",                   # AMDGPU_TARGETS for ROCm/HIP builds ("" = auto-detect, else e.g. "gfx1030;gfx1100")
     "amd_backend": "rocm",                   # AMD accelerator: "rocm" (GGML_HIP) or "vulkan" (GGML_VULKAN)
     "git_remote":  "https://github.com/ggml-org/llama.cpp",
+    "llamacpp_ref": "",                       # image builds: the llama.cpp ref (branch/tag) the shipped binary was built from ("" = not an image build)
     # ik_llama mirrors the llama.cpp path trio and, like it, ships empty: these
     # belong to bootstrap and this machine, not to the defaults every install
     # inherits. An unset ik_llama_server_bin simply leaves the engine disabled.
