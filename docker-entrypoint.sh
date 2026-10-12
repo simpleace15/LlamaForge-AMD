@@ -55,11 +55,30 @@ if [ ! -f "$CFG" ]; then
   "cmake_flags": {},
   "amd_gpu_targets": "",
   "amd_backend": "rocm",
-  "git_remote": "https://github.com/ggml-org/llama.cpp"
+  "git_remote": "https://github.com/ggml-org/llama.cpp",
+  "llamacpp_ref": "${LLAMACPP_REF:-master}"
 }
 EOF
   echo "Wrote $CFG (edit it, or set ROUTER_API_KEY, to change ports/host/key)."
 fi
+
+# Record which llama.cpp ref this image's pre-built binary was built from, so
+# the dashboard's Build/Update tab can show upstream state without a source
+# tree. Fills an unset key only: never overwrites a value the user has set,
+# and never rewrites a config.json that failed to parse (that's for the user
+# to fix; replacing it here would destroy whatever remains of their settings).
+python3 - "$CFG" <<'PY'
+import json, os, sys
+p = sys.argv[1]
+try:
+    cfg = json.load(open(p))
+except Exception:
+    sys.exit(0)                       # unreadable/corrupt: leave it alone
+if not cfg.get("llamacpp_ref"):
+    cfg["llamacpp_ref"] = os.environ.get("LLAMACPP_REF") or "master"
+    json.dump(cfg, open(p, "w"), indent=2)
+    print(f"recorded llamacpp_ref={cfg['llamacpp_ref']} in config.json")
+PY
 
 # Ensure a models.ini with a global section exists (llama-server refuses to
 # start without it).

@@ -2,6 +2,10 @@
 // Supports both llama.cpp and ik_llama build targets via a toggle.
 // Also surfaces the vLLM pip package version, since updating it is a build-ish
 // concern rather than a setup one.
+// Two install modes (from /api/build/info -> mode): "git" diffs a real
+// checkout and can rebuild; "prebuilt" (image installs) has no source tree,
+// so upstream state comes from the GitHub API and updates happen by
+// rebuilding the image. One failed request no longer wedges the tab.
 import { $, esc, setHTML, api, toast, agoText, fmtDur } from "./core.js";
 
 let buildPoll = null;
@@ -28,18 +32,34 @@ export async function loadBuild(force) {
     const s = $("#upstream-status");
     if (s) { s.textContent = "checking github..."; s.className = "v work"; }
   } else setHTML(v, `<div class="skel">QUERYING GIT + GITHUB...</div>`);
-  const q = (force ? "?force=1&" : "?") + `target=${_target}`;
-  const b = await api("/api/build/info" + q);
-  const st = await api("/api/state");
+  let b, st, vver;
+  try {
+    const q = (force ? "?force=1&" : "?") + `target=${_target}`;
+    b = await api("/api/build/info" + q);
+    st = await api("/api/state");
+    vver = await api("/api/vllm/version" + (force ? "?force=1" : ""));
+  } catch (e) {                       // one dead endpoint must not wedge the tab
+    setHTML(v, `<div class="card"><h3>Build / Update</h3>
+      <div class="kv"><span class="k">error</span><span class="v">${esc(String((e && e.message) || e))}</span></div>
+      <div class="actions"><button class="ghost" id="btn-build-retry">Retry</button></div></div>`);
+    const r = $("#btn-build-retry"); if (r) r.onclick = () => loadBuild();
+    return;
+  }
   const activeEngine = st.active_engine || "llamacpp";
-  const vver = await api("/api/vllm/version" + (force ? "?force=1" : ""));
   const cur = b.current||{}, up = b.updates||{};
+  const prebuilt = b.mode === "prebuilt";
   const flags = b.saved_flags && Object.keys(b.saved_flags).length ? b.saved_flags : b.recommended_flags||{};
-  const behind = up.ok ? up.behind : 0;
+  // behind is null in prebuilt mode when the binary doesn't self-report a
+  // build commit; !ok just means "no count" for the UI, never a crash.
+  const behind = up.ok && Number.isInteger(up.behind) ? up.behind : 0;
   const checked = up.cached ? `checked ${agoText(up.checked_secs_ago)}` : "checked just now";
   const remoteUrl = b.remote || ENGINE_REPOS[_target] || "";
   const label = ENGINE_LABELS[_target] || _target;
   const isActive = _target === activeEngine;
+  const status = !up.ok ? esc(up.error || "check failed")
+    : Number.isInteger(up.behind)
+      ? (up.behind > 0 ? `${up.behind} commit${up.behind === 1 ? "" : "s"} behind` : "up to date")
+      : esc(up.note || "upstream tip");
 
   setHTML(v, `
     <div class="card buildtarget">
@@ -54,12 +74,19 @@ export async function loadBuild(force) {
       </span>
     </div>
     <div class="card"><h3>Current Build · ${esc(label)}</h3>
+      ${prebuilt?`
+      <div class="kv"><span class="k">install</span><span class="v ok">prebuilt &middot; shipped with the image</span></div>
+      ${b.image_built?`<div class="kv"><span class="k">image built from</span><span class="v">llama.cpp @ ${esc(b.llamacpp_ref||"?")}</span></div>`:""}
+      ${up.build_sha?`<div class="kv"><span class="k">binary commit</span><span class="v">${esc(String(up.build_sha).slice(0,7))}</span></div>`:""}
+      ${cur.ok?`<div class="kv"><span class="k">commit</span><span class="v">${esc(cur.hash||"?")} &middot; ${esc((cur.subject||"").slice(0,60))}</span></div>`:""}
+      `:`
       <div class="kv"><span class="k">commit</span><span class="v">${esc(cur.hash||"?")} &middot; ${esc((cur.subject||"").slice(0,60))}</span></div>
       <div class="kv"><span class="k">branch</span><span class="v">${esc(cur.branch||"?")}</span></div>
       <div class="kv"><span class="k">date</span><span class="v">${esc(cur.date||"?")}</span></div>
+      `}
     </div>
     <div class="card"><h3>Upstream (${esc(remoteUrl)})</h3>
-      <div class="kv"><span class="k">status</span><span class="v ${behind>0?'bad':'ok'}" id="upstream-status">${up.ok?(behind>0?behind+" commits behind":"up to date"):"check failed"}</span></div>
+      <div class="kv"><span class="k">status</span><span class="v ${up.ok&&(behind>0)?'bad':(up.ok?'ok':'bad')}" id="upstream-status">${status}</span></div>
       ${up.latest?`<div class="kv"><span class="k">latest</span><span class="v">${esc(up.latest.hash)} &middot; ${esc((up.latest.subject||"").slice(0,60))}</span></div>`:""}
       <div class="actions" style="margin-top:6px">
         <button class="ghost" id="btn-refresh-upstream">Check GitHub now</button>
@@ -68,12 +95,16 @@ export async function loadBuild(force) {
     </div>
     <div class="card"><h3>Build Flags · ${esc(label)}</h3>
       <div class="flags">${Object.entries(flags).map(([k,val])=>`<span class="flagpill">${esc(k)}=${esc(val)}</span>`).join("")}</div>
+      ${prebuilt?`
+      <div class="note">This install ships a compiled llama-server inside the Docker image, so there is nothing to rebuild from the dashboard. To update: rebuild the image${b.llamacpp_ref?` (e.g. <code>--build-arg LLAMACPP_REF=master</code>`+")":""}, then restart the container. The upstream card above tells you when it's worth it.</div>
+      `:`
       <div class="actions">
         <button class="primary" id="btn-build">${behind>0?"Pull latest &amp; Rebuild":"Rebuild current"}</button>
         <label style="font-size:11px;color:var(--dim)"><input type="checkbox" id="opt-pull" ${behind>0?"checked":""}> git pull first</label>
         <span class="msg" id="build-msg"></span>
       </div>
       <div class="note">Rebuilds ${esc(label)} with CMake. Prior binaries are backed up first. Takes several minutes; watch the log below.</div>
+      `}
     </div>
     <div class="card"><h3>Build Log · ${esc(label)}</h3><div class="log" id="build-log">idle</div></div>`
     + (vver.error ? "" : `<div class="card"><h3>vLLM (pip package in WSL)</h3>
@@ -128,11 +159,15 @@ export async function loadBuild(force) {
 }
 
 async function startBuild() {
-  const pull = $("#opt-pull").checked, msg = $("#build-msg");
-  msg.className = "msg work"; msg.textContent = "starting build...";
+  const pullEl = $("#opt-pull");
+  const pull = pullEl ? pullEl.checked : false;
   const r = await api("/api/build/start", {pull, target: _target});
-  if (r.started) toast(`Build started (${ENGINE_LABELS[_target]})`, "ok");
-  else msg.textContent = "a build is already running";
+  if (r.started) {
+    toast(`Build started (${ENGINE_LABELS[_target]})`, "ok");
+  } else {
+    const msg = $("#build-msg");
+    if (msg) msg.textContent = r.error || "a build is already running";
+  }
   pollBuild();
 }
 

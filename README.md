@@ -233,6 +233,15 @@ other config.json keys are read at container start; changing them requires
 restarting the LlamaForge dashboard (which restarts the router with the new
 flag set).
 
+**Updating the shipped llama.cpp:** the image ships a compiled llama-server,
+so the dashboard's Build/Update tab runs in prebuilt mode — it asks GitHub how
+far the shipped binary trails upstream (the binary self-reports its build
+commit; an exact "N commits behind" needs no source tree) and Rebuild is
+replaced with image-update guidance. To move to a newer llama.cpp, rebuild the
+image (optionally pinning `--build-arg LLAMACPP_REF=<branch-or-tag>`) and
+recreate the container; the entrypoint records the ref in `config.json`
+(`llamacpp_ref`) without touching values you've set yourself.
+
 See [docs/content/docker.md](docs/content/docker.md) for the full Unraid walkthrough.
 
 ## Quality-of-life

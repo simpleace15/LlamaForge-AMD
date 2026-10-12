@@ -85,8 +85,15 @@ RUN mkdir -p /src/lib \
 FROM rocm/dev-ubuntu-24.04:7.2.1-complete AS runtime
 
 ARG AMD_BACKEND=both
+# Re-declared so ARGs from the build stage are visible here: the runtime needs
+# to record which llama.cpp ref the shipped binary was built from, so the
+# dashboard's Build/Update tab can show upstream state without a source tree.
+ARG LLAMACPP_REF=master
 
 ENV DEBIAN_FRONTEND=noninteractive
+# The Build/Update tab reads this (via docker-entrypoint.sh -> config.json
+# llamacpp_ref) to report "image built from llama.cpp @ <ref>".
+ENV LLAMACPP_REF=${LLAMACPP_REF}
 
 # RADV GTT-spill fix: Mesa < 26.x spills large VRAM allocations through GTT,
 # collapsing a 62 GB model to ~8-10 t/s (measured on the 3x V620 rig).
