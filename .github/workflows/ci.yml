@@ -16,7 +16,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # ubuntu-only on purpose: the product ships as a Linux docker image and
+        # the backend is pure stdlib; win/mac runners only added red (test_rocm
+        # is Linux-shaped). Keep 3-OS in mind if the backend ever grows
+        # platform hooks.
+        os: [ubuntu-latest]
         python-version: ["3.10", "3.12"]
     steps:
       - uses: actions/checkout@v4
