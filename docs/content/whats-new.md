@@ -32,6 +32,10 @@ Three UI additions in the llama-swap spirit: a **Playground** tab (streaming cha
 
 Capacity is now declarative instead of tribal knowledge: declare `coresidency_pools` (per-device, e.g. `pci:0000:83:00.0`) and optional `slot_specs` (pool, weight, KV-at-full, allow/deny) in `config.json`, and panel loads that would exceed a pool are **refused with a numbered reason** — never silently shrunk. With `coresidency_auto_evict` (default on), making room evicts the lowest-value resident (your existing `eviction_policy` priorities decide value; `never` slots like embeddings are near-immortal, busy slots are untouchable, and a request never displaces a resident of equal or higher value), and every decision lands in `logs/coresidency.jsonl`. The eviction watcher gains per-pool relief for declared device pools (fdinfo places each child on its GPU; aggregate relief is unchanged). Sleeping residents pay weight-only in the accounting. Unlisted slots and undeclared pools keep today's free co-residency.
 
+## Startup preloads
+
+`preload_slots` names slots to ensure loaded once the router is up at panel start (a generalization of upstream per-section `load-on-startup`). Each preload goes through the co-residency gate and, on failure, is logged to `logs/coresidency.jsonl` and skipped — a bad preload never blocks router start, and lazy loads still work after.
+
 ## ik_llama as a second llama-family engine
 
 The Build tab now builds and drives **ik_llama.cpp** alongside stock llama.cpp, switched with one control (`POST /api/engine/switch`). The switch is gated on a capability probe: a binary whose `llama-server` lacks router mode (`--models-preset`) is refused with an explanation rather than taking the router down, and ik_llama keeps its own `models.ini` registry (a `-ikllama` sibling of the main one). Per-model tuning comes along automatically because the knob schema is parsed from whichever binary is active.

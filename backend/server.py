@@ -386,6 +386,16 @@ def main():
         print(f"  config watch: {config_watcher.status()['watched_ini']}")
     except Exception:
         pass
+    try:                    # item 6: startup preloads (fit-checked, log-and-continue)
+        import preloader
+        preloader._inject(
+            router=lambda p, method="GET", body=None: routes.router(p, method, body),
+            gate=routes._coresidency_gate,
+            log=lambda **row: __import__("coresidency").log_decision(**row))
+        preloader.start()
+        print(f"  preloads: {c.get('preload_slots') or '(none)'}")
+    except Exception:
+        pass
     try:                    # swap proxy (llama-swap-style sync relief; off by default)
         if c.get("proxy_enabled"):
             import swap_proxy

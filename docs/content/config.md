@@ -65,8 +65,9 @@ order: 1
 | `coresidency_auto_evict` | bool | `True` | When a declared pool is full, free room by evicting the lowest-value resident (logged to `logs/coresidency.jsonl`). Busy slots and `never`-priority slots are never displaced, and a request never displaces a resident of equal or higher value. |
 | `coresidency_pools` | object | `{}` | name → `{device, limit_mib}` capacity pools. `device` matches the child's PCI device (`0000:83:00.0`, from fdinfo) or is empty for the aggregate pool; `limit_mib` 0/omitted = no cap. Hand-edit `config.json` (the UI does not edit complex shapes). |
 | `slot_specs` | object | `{}` | mid → `{pool, weight_mib, kv_at_full_mib, allow, deny}`. Unlisted slots auto-weight from the GGUF file size, belong to no capped pool, and keep free co-residency. |
+| `preload_slots` | list of str | `[]` | Slots to preload once the router is up at panel start (fit-checked through the co-residency gate; each preload failure is logged and skipped — a bad preload never blocks router start). |
 
-54 keys total, matching `DEFAULTS` in `backend/config.py`.
+55 keys total, matching `DEFAULTS` in `backend/config.py`.
 
 ## Loading and saving
 

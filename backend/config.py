@@ -96,6 +96,7 @@ DEFAULTS = {
     "coresidency_auto_evict": True,           # free room by evicting lowest-value resident (logged)
     "coresidency_pools": {},                  # name -> {device, limit_mib}; default = aggregate
     "slot_specs": {},                         # mid -> {pool, weight_mib, kv_at_full_mib, allow, deny}
+    "preload_slots": [],                      # slots ensured loaded once the router is up (fit-checked)
 }
 
 def load():
