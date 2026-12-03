@@ -27,3 +27,4 @@ docs/superpowers/
 # docs site build output + local-only working docs
 site/
 docs/content/_*.md
+.env

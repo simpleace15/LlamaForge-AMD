@@ -129,6 +129,13 @@ COPY --from=build /src/lib/ /usr/local/bin/
 # "libllama-server-impl.so: cannot open shared object file".
 ENV LD_LIBRARY_PATH=/usr/local/bin
 
+# App version stamp read by GET /api/version: which revision is this panel?
+# CI passes GIT_SHA + BUILD_DATE; local builds default to "unknown"/"dev".
+ARG GIT_SHA=""
+ARG BUILD_DATE=""
+RUN mkdir -p /app && printf '{"git_sha": "%s", "built_at": "%s", "llamacpp_ref": "%s"}\n' \
+    "${GIT_SHA}" "${BUILD_DATE}" "${LLAMACPP_REF}" > /app/.version.json
+
 # LlamaForge backend (pure stdlib) + web UI.
 WORKDIR /app
 COPY backend ./backend

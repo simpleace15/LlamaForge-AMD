@@ -3,6 +3,35 @@
 All notable changes to LlamaForge-AMD are documented here, newest first.
 The format is loosely [Keep a Changelog](https://keepachangelog.com); dates are UTC.
 
+## 2026-12-03 — GHCR publish pipeline + app version stamp
+
+- **GitHub Actions publishes the image to GHCR on every push to master**
+  (`.github/workflows/docker-publish.yml`): buildx + GHA layer cache →
+  `ghcr.io/<owner>/llamaforge-amd:latest` (`<owner>` = the repo owner;
+  `sha-<full sha>` tags too) with `GIT_SHA`/`BUILD_DATE`/`LLAMACPP_REF`
+  build args. The engine ref is
+  **pinned** (`b12938` initial) so panel-only pushes reuse the cached engine
+  layer and only engine bumps (workflow_dispatch with a new `llamacpp_ref`)
+  trigger a full HIP recompile. `AMDGPU_TARGETS=gfx1030` matches the current
+  rig; dual-backend binary (HIP + Vulkan) as before.
+- **docker-compose.yml defaults to the registry flow**:
+  `image: ghcr.io/${GHCR_OWNER}/llamaforge-amd:latest` (`GHCR_OWNER` lives in
+  a git-ignored `.env` next to the compose file, per the LDS_DOMAIN pattern)
+  + `pull_policy: always`.
+  This is what makes Unraid Compose Manager's Compose Up / Update Stack
+  buttons work as designed (pull → recreate → rmi old) with no local build
+  context that can go stale. Local-build alternative kept as a commented
+  block; compose now warns off engine-binary bind-mounts that shadow the
+  image's engine (this is exactly how the rig ended up serving llama.cpp
+  b12651 regardless of image).
+- **App version stamp** (answers "how old is my llamaforge" for the panel
+  itself, not just the engine): images carry `/app/.version.json` stamped at
+  build; new **`GET /api/version`** returns `{version: <sha7>, built_at,
+  llamacpp_ref, mode}` ("dev" from a source checkout), and the Build/Update
+  tab shows "this panel: revision <sha7> · built <date>" above the engine
+  info. Previously only the *engine* had currency tracking — the panel side
+  had no version surface at all. Tests: +4 (`test_version.py`).
+
 ## 2026-12-02 — selective upstream port (wave 1): "New this week" engine feed
 
 Policy: cherry-pick upstream work that makes this fork better instead of

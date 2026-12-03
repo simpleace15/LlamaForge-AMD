@@ -61,7 +61,7 @@ export async function loadBuild(force) {
     const s = $("#upstream-status");
     if (s) { s.textContent = "checking github..."; s.className = "v work"; }
   } else setHTML(v, `<div class="skel">QUERYING GIT + GITHUB...</div>`);
-  let b, st, vver, feedData;
+  let b, st, vver, feedData, appver;
   try {
     const q = (force ? "?force=1&" : "?") + `target=${_target}`;
     b = await api("/api/build/info" + q);
@@ -69,6 +69,8 @@ export async function loadBuild(force) {
     vver = await api("/api/vllm/version" + (force ? "?force=1" : ""));
     try { feedData = await api("/api/feed" + (force ? "?force=1" : "")); }
     catch (e) { feedData = null; }     // live in its own card; never wedges the tab
+    try { appver = await api("/api/version"); }
+    catch (e) { appver = null; }       // older panels predate the stamp
   } catch (e) {                       // one dead endpoint must not wedge the tab
     setHTML(v, `<div class="card"><h3>Build / Update</h3>
       <div class="kv"><span class="k">error</span><span class="v">${esc(String((e && e.message) || e))}</span></div>
@@ -104,7 +106,10 @@ export async function loadBuild(force) {
         ${!isActive?`<button class="ghost" id="btn-switch-engine">Switch to ${esc(label)}</button>`:''}
       </span>
     </div>
-    <div class="card"><h3>Current Build · ${esc(label)}</h3>
+    <div class="card"><h3>Current Build &middot; ${esc(label)}</h3>
+      ${appver && appver.mode === "image" ? `
+      <div class="kv"><span class="k">this panel</span><span class="v ok">revision ${esc(appver.version)}${appver.built_at ? ` &middot; built ${esc(String(appver.built_at).slice(0, 10))}` : ""}</span></div>
+      ` : ""}
       ${prebuilt?`
       <div class="kv"><span class="k">install</span><span class="v ok">prebuilt &middot; shipped with the image</span></div>
       ${b.image_built?`<div class="kv"><span class="k">image built from</span><span class="v">llama.cpp @ ${esc(b.llamacpp_ref||"?")}</span></div>`:""}

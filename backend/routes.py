@@ -31,6 +31,7 @@ import recipes
 import batchapi
 import batchrun
 import footprint
+import version
 import metrics as metrics_mod
 import coresidency
 footprint._inject(lambda: metrics_mod.slot_report(),
@@ -1027,6 +1028,12 @@ def get_v1_models(req):
         except Exception:
             pass
     return 200, payload
+
+
+def get_version(req):
+    """App revision stamp: which code is this panel running? (image mode only
+    on stamped images; source checkouts answer dev - see Build/Update tab)."""
+    return 200, version.read()
 
 
 def get_feed(req):
@@ -2331,6 +2338,7 @@ GET_ROUTES = {
     "/api/profiles/switch":    post_profiles_switch,
     "/api/slots":              get_slots,
     "/api/feed":               get_feed,
+    "/api/version":            get_version,
     "/v1/models":              get_v1_models,
     "/metrics":                get_metrics,
     "/api/stats":             get_stats,

@@ -12,15 +12,31 @@
 
 services:
   llamaforge:
-    build:
-      context: .
-      args:
-        # Narrow this to your GPU(s) for a much faster build. Broad default:
-        #   gfx908;gfx90a;gfx942;gfx1030;gfx1100;gfx1101;gfx1102;gfx1150;gfx1151;gfx1200;gfx1201
-        # Examples: RX 6000 -> gfx1030, RX 7000 -> gfx1100, MI200 -> gfx90a, MI300 -> gfx942
-        AMDGPU_TARGETS: "gfx1030;gfx1100;gfx90a;gfx942"
-    image: llamaforge-amd:latest
+    # Registry-native: every push to master publishes a fresh image to GHCR
+    # (`.github/workflows/docker-publish.yml`), so Compose Manager's
+    # Compose Up / Update Stack buttons just work — pull the new tag, recreate,
+    # remove the old. `pull_policy: always` makes update checks real pulls.
+    #
+    # GHCR_OWNER must be set in a .env file next to this compose file (compose
+    # reads it natively; keep .env out of git):  GHCR_OWNER=<github-username>
+    image: ghcr.io/${GHCR_OWNER:-owner}/llamaforge-amd:latest
+    pull_policy: always
     container_name: llamaforge-amd
+
+    # --- local build alternative (no registry needed) -------------------
+    # Uncomment to build on this machine instead of pulling GHCR. Note that
+    # Update Stack will then build from THIS directory's checkout — keep it
+    # git-pulled or it will happily rebuild old code.
+    #
+    # build:
+    #   context: .
+    #   args:
+    #     # Narrow this to your GPU(s) for a much faster build. Broad default:
+    #     #   gfx908;gfx90a;gfx942;gfx1030;gfx1100;gfx1101;gfx1102;gfx1150;gfx1151;gfx1200;gfx1201
+    #     # Examples: RX 6000 -> gfx1030, RX 7000 -> gfx1100, MI200 -> gfx90a, MI300 -> gfx942
+    #     AMDGPU_TARGETS: "gfx1030"
+    #     LLAMACPP_REF: "b12938"   # pin the engine; float only deliberately
+    # pull_policy: build
 
     # --- ROCm device passthrough (mandatory) ---
     devices:
@@ -55,5 +71,8 @@ services:
       - ./config:/app/config    # config.json, models.ini
       - ./logs:/app/logs        # router/build/vllm logs (dashboard reads these)
       - ./models:/app/models    # your GGUF model files
+      # NOTE: do NOT bind-mount an engine binary over /usr/local/bin — that
+      # shadows the image's llama.cpp engine with a stale outside copy and the
+      # panel's /api/version + Build/Update tab will disagree with reality.
 
     restart: unless-stopped
