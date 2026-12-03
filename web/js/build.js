@@ -26,18 +26,49 @@ const ENGINE_REPOS = {
   ikllama: "github.com/ikawrakow/ik_llama.cpp",
 };
 
+// "New this week" card (selective upstream port): engine feed from /api/feed.
+function feedCard(fd) {
+  if (!fd) return "";
+  const items = (fd.engine_news || []);
+  const rows = items.map(n => {
+    const chip = n.have === true
+      ? `<span class="chip ok" style="margin:0">in your build</span>`
+      : n.have === false
+        ? `<span class="chip warn" style="margin:0">update engine</span>`
+        : `<span class="chip" style="margin:0">b${esc(n.build)}</span>`;
+    const link = n.url ? `<a href="${esc(n.url)}" target="_blank" rel="noopener">${esc(n.title)}</a>`
+                       : esc(n.title);
+    return `<div class="kv" style="border-bottom:1px solid var(--line,#2a2c31);padding:4px 0">
+      <span class="k">${link} <a href="${n.pr?esc(n.pr):"#"}" style="color:var(--dim)">&rarr;${esc(String(n.pr||"").split("/").pop()||"")}</a></span>
+      <span class="v">${esc(n.date)} ${chip}</span>
+    </div>`;
+  }).join("");
+  const head = `New this week &middot; llama.cpp (engine build: ${esc(
+    fd.engine_build != null ? "b" + fd.engine_build : "unknown")})`;
+  return `<div class="card"><h3>${head}</h3>
+    ${fd.engine_error ? `<div class="note" style="color:var(--red)">${esc(fd.engine_error)}</div>` : (rows ||
+      `<div class="note">no model-support commits matched the filter this window</div>`)}
+    <div class="actions" style="margin-top:6px">
+      <button class="ghost" id="btn-feed-refresh">Check again</button>
+      <span class="note" style="margin:0">releases from the last ~${esc(String(fd.engine_news||[]).length?"5":"?")} weeks, cached 1h</span>
+    </div>
+  </div>`;
+}
+
 export async function loadBuild(force) {
   const v = $("#view-build");
   if (force) {
     const s = $("#upstream-status");
     if (s) { s.textContent = "checking github..."; s.className = "v work"; }
   } else setHTML(v, `<div class="skel">QUERYING GIT + GITHUB...</div>`);
-  let b, st, vver;
+  let b, st, vver, feedData;
   try {
     const q = (force ? "?force=1&" : "?") + `target=${_target}`;
     b = await api("/api/build/info" + q);
     st = await api("/api/state");
     vver = await api("/api/vllm/version" + (force ? "?force=1" : ""));
+    try { feedData = await api("/api/feed" + (force ? "?force=1" : "")); }
+    catch (e) { feedData = null; }     // live in its own card; never wedges the tab
   } catch (e) {                       // one dead endpoint must not wedge the tab
     setHTML(v, `<div class="card"><h3>Build / Update</h3>
       <div class="kv"><span class="k">error</span><span class="v">${esc(String((e && e.message) || e))}</span></div>
@@ -107,6 +138,7 @@ export async function loadBuild(force) {
       `}
     </div>
     <div class="card"><h3>Build Log · ${esc(label)}</h3><div class="log" id="build-log">idle</div></div>`
+    + feedCard(feedData)
     + (vver.error ? "" : `<div class="card"><h3>vLLM (pip package in WSL)</h3>
       <div class="kv"><span class="k">installed</span><span class="v ${vver.installed&&vver.installed.present?'ok':'bad'}">${vver.installed&&vver.installed.present?"v"+esc(vver.installed.version):"not installed (see Setup)"}</span></div>
       <div class="kv"><span class="k">latest on PyPI</span><span class="v">${esc(vver.latest||"?")}</span></div>
@@ -137,6 +169,8 @@ export async function loadBuild(force) {
   $("#btn-build").onclick = startBuild;
   const refBtn = $("#btn-refresh-upstream");
   if (refBtn) refBtn.onclick = () => { refBtn.disabled = true; loadBuild(true); };
+  const feedBtn = $("#btn-feed-refresh");
+  if (feedBtn) feedBtn.onclick = () => { feedBtn.disabled = true; loadBuild(true); };
   pollBuild();
   const updBtn = $("#btn-vllm-update");
   if (updBtn) updBtn.onclick = async () => {

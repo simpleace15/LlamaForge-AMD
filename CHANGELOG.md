@@ -3,6 +3,39 @@
 All notable changes to LlamaForge-AMD are documented here, newest first.
 The format is loosely [Keep a Changelog](https://keepachangelog.com); dates are UTC.
 
+## 2026-12-02 — selective upstream port (wave 1): "New this week" engine feed
+
+Policy: cherry-pick upstream work that makes this fork better instead of
+full-sync runs (fork diverged 39/424 in Aug 2026; upstream is a consumer
+desktop app now). Each port lands as its own self-contained module.
+
+- **Ported `backend/feed.py` verbatim** from upstream dadwritestech/LlamaForge
+  (MIT): llama.cpp publishes a `b<N>` release per merged commit; the module
+  filters those for model-support commits ("model : add X", "add X support")
+  and marks each against the running engine's build number, so the panel can
+  say "you have this" vs "update your engine for this".
+- **New `GET /api/feed`** (panel): cached 1h, `?force=1` to re-hit GitHub,
+  GitHub-rate-limit failures surface as `engine_error` without breaking the
+  tab. The upstream app-update half is intentionally not wired (this fork is
+  git/image-managed, not installer-managed for the app itself).
+- **Build/Update tab** gains a "New this week · llama.cpp" card listing the
+  recent model-support commits with date + PR link + in/out badge. On a
+  rebuilt image it reads the exact build number off `llama-server --version`.
+- Tests: ported upstream's `test_feed.py` (12 pass as-is against the verbatim
+  module — strong parity signal) + 2 fork route tests. One upstream test
+  (trending search) is skipped pending a wave-2 port of upstream's newer
+  `hub.py` searching. Suite: 713 passed / 2 skipped.
+- Live-verified: real GitHub releases parse and filter (b12938 Ergo, b12898
+  Apertus v1.5, ...).
+
+Wave-2 shortlist (assessed, not yet ported): `batchapi.py` + `batchrun.py`
+(OpenAI Batch API served by the panel — unmodified SDKs work), measured
+`footprint.py` (would replace our GGUF-size co-residency heuristic with real
+KV-at-load numbers), `mcp_server.py` (drive the panel over MCP),
+`recipes.py` (shareable knob profiles). Skipped as not fitting this fork:
+Elastic VRAM + Game mode (NVIDIA-only paths), Voice/TTS/STT (needs llama-tts
+in the image), Phone remote (security-sensitive), Windows install/login.
+
 ## 2026-12-02 — v2: llama-swap parity (6 features + hardening)
 
 All six llama-swap behaviors ported onto the fork's own architecture

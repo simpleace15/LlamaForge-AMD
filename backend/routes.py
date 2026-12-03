@@ -26,6 +26,7 @@ import vram_predict
 import wsl, vllm_ctl, vllm_registry, vllm_setup, vllm_job, vllm_hub, vllm_download
 import gguf, diag, backends
 import config_watcher
+import feed
 import metrics as metrics_mod
 import coresidency
 from builder import BuildManager
@@ -1020,6 +1021,20 @@ def get_v1_models(req):
         except Exception:
             pass
     return 200, payload
+
+
+def get_feed(req):
+    """"New this week": model support llama.cpp just merged, marked against
+    the running engine's build (selective port from upstream; the app-update
+    half is omitted - this fork is git/image-managed, not installer-managed)."""
+    force = req.flag("force")
+    out = {"engine_build": feed.engine_build(cfg().get("server_bin", ""))}
+    try:
+        out["engine_news"] = feed.engine_news(
+            feed.llama_releases(force=force), out["engine_build"])
+    except Exception as e:
+        out["engine_news"], out["engine_error"] = [], str(e)
+    return 200, out
 
 
 def get_metrics(req):
@@ -2050,6 +2065,7 @@ GET_ROUTES = {
     "/api/profiles":           get_profiles,
     "/api/profiles/switch":    post_profiles_switch,
     "/api/slots":              get_slots,
+    "/api/feed":               get_feed,
     "/v1/models":              get_v1_models,
     "/metrics":                get_metrics,
     "/api/stats":             get_stats,
