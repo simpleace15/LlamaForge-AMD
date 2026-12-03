@@ -74,7 +74,8 @@ class BindMaterializeRouteTest(_ConfigTempCase):
         self.applied = []
         # capture materialization instead of touching a live router
         self._orig = routes._apply_knobs_and_reload
-        routes._apply_knobs_and_reload = lambda mid, clean: self.applied.append((mid, clean)) or False
+        routes._apply_knobs_and_reload = lambda mid, clean: (
+            self.applied.append((mid, clean)) or (False, {}))
 
     def tearDown(self):
         routes._apply_knobs_and_reload = self._orig

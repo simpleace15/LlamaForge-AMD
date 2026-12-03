@@ -80,6 +80,17 @@ DEFAULTS = {
     "eviction_cooldown_secs": 300,            # no re-eval of a model for this long after eviction
     "proxy_enabled": False,                   # client-facing swap proxy (off = router direct)
     "proxy_port": 8081,                       # proxy bind port when proxy_enabled
+    # ---- config hot-reload (llama-swap watch-config parity) ----
+    # A watch thread polls models.ini + config.json mtimes; on a stable change
+    # it diffs sections and, when no affected model is mid-request, tells the
+    # router to reconcile (GET /models?reload=1). Unchanged children are never
+    # cycled (upstream reconcile keeps them); changed/removed slots unload with
+    # lazy respawn on the next request. Saves from the dashboard go through the
+    # same path, which is busy-safe (see reload_busy_grace_secs).
+    "watch_config_enabled": True,             # external editor changes apply without a restart
+    "watch_config_poll_secs": 2.0,            # watcher cadence
+    "watch_config_quiet_secs": 1.5,           # file must be stable this long before applying
+    "reload_busy_grace_secs": 15.0,           # model with activity newer than this = busy, defer
 }
 
 def load():

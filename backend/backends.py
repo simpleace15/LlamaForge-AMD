@@ -97,10 +97,10 @@ class LlamaCppBackend:
         return False, (res or {}).get("error", "unload failed")
 
     def save(self, mid, knobs):
-        was_running = self._d._apply_knobs_and_reload(mid, knobs)
-        # llama.cpp reads args at load time, so a live model is unloaded rather
-        # than restarted - the user reloads when ready.
-        return {"restarted": False, "was_running": was_running}
+        was_running, rel = self._d._apply_knobs_and_reload(mid, knobs)
+        # llama.cpp reads args at load time; the busy-safe reconcile unloads a
+        # changed resident child itself (or defers while it is mid-request).
+        return {"restarted": False, "was_running": was_running, "reload": rel}
 
     def delete(self, mid):
         raise Unsupported("llama.cpp models are files on disk; remove them with "

@@ -52,7 +52,8 @@ class FakeDeps:
 
     def _apply_knobs_and_reload(self, mid, knobs):
         self.router_calls.append(("apply", mid, knobs))
-        return True
+        return True, {"applied": True, "changed": [mid], "added": [],
+                      "removed": [], "deferred": [], "message": ""}
 
 
 class LlamaCppBackendTest(unittest.TestCase):

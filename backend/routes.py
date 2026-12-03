@@ -25,6 +25,7 @@ import autotune, anthropic_shim, agentsetup, wiki, docs
 import vram_predict
 import wsl, vllm_ctl, vllm_registry, vllm_setup, vllm_job, vllm_hub, vllm_download
 import gguf, diag, backends
+import config_watcher
 from builder import BuildManager
 
 # vLLM is managed through WSL2, so the whole vLLM surface is Windows-only.
@@ -192,6 +193,15 @@ def router(path, method="GET", body=None, timeout=30):
         except Exception: return e.code, {"error": str(e)}
     except Exception as e:
         return 599, {"error": str(e)}
+
+
+# The config-watcher's router edges route through THIS module's router() so the
+# watcher behaves identically live and in tests that mock routes.router
+# (patch.object(routes, "router") intercepts these lambdas too).
+config_watcher._inject(
+    router_models=lambda: router("/models"),
+    reload_fn=lambda: router("/models?reload=1"),
+    clock=__import__("time").time)
 
 
 def gpus():
@@ -518,7 +528,9 @@ def _autotune_refine(body):
 
     def load_fn(knobs):
         config.set_keys(mid, knobs)
-        router("/models?reload=1")
+        # autotune owns the measured model's lifecycle: force past the busy
+        # gate (its own knob churn is the activity), then load immediately.
+        config_watcher.apply_ini("autotune", force=True)
         code, res = router("/models/load", "POST", {"model": mid})
         if code >= 400:
             raise RuntimeError((res or {}).get("error", "load failed"))
@@ -712,17 +724,20 @@ def _write_anthropic_stream(write, model, status, resp):
 
 
 def _apply_knobs_and_reload(mid, clean):
-    """Write knobs to models.ini, then make the router pick them up. A loaded
-    model has to be unloaded first - llama.cpp reads args at load time.
-    Returns whether it had been running."""
+    """Write knobs to models.ini, then let the router pick them up.
+
+    The apply runs through the busy-safe reconcile (config_watcher.apply_ini):
+    upstream reload=1 unloads a CHANGED resident child itself, so we no longer
+    unload before asking - and when the model is mid-request the whole apply
+    defers instead of killing the stream (the old code unloaded busy children
+    live). Returns (was_running, apply_result)."""
     config.set_keys(mid, clean)
     st, data = router("/models")
     running = any(m["id"] == mid and m["status"]["value"] == "loaded"
                   for m in data.get("data", [])) if st == 200 else False
-    if running:
-        router("/models/unload", "POST", {"model": mid})
-    router("/models?reload=1")
-    return running
+    # force=False: a busy model defers; autotune passes force=True (it owns
+    # the lifecycle of the model it is measuring).
+    return running, config_watcher.apply_ini("save")
 
 
 def _clean_settings(updates):
@@ -915,6 +930,18 @@ def get_hub_progress(req):
 
 def get_router_log(req):
     return 200, {"log": router_log_tail(400)}
+
+
+def get_reload(req):
+    """Config hot-reload status: last apply/defer decision, dirty slots."""
+    return 200, config_watcher.status()
+
+
+def post_reload_tick(req):
+    """Force a reconcile pass now (busy gate honors ?force=1/body.force)."""
+    force = (str(req.body.get("force", "")).lower() in ("1", "true", "yes")
+             or req.flag("force"))
+    return 200, {"ok": True, "result": config_watcher.apply_ini("manual", force=force)}
 
 
 def get_stats(req):
@@ -1139,6 +1166,7 @@ def post_model_backend(req):
     if not mid:
         raise ApiError(400, "missing model")
     updates = {}
+    res = None
     if backend == "auto":
         # Clear only the keys this route owns; user knobs untouched.
         for k in ("device", "split-mode", "n-gpu-layers", "cache-type-k",
@@ -1173,13 +1201,12 @@ def post_model_backend(req):
     if updates:
         config.set_keys(mid, updates)
         # --device is read at load time: a running model must reload to pick
-        # the new backend up (same reason knob saves unload first).
-        st, data = router("/models")
-        if st == 200 and any(m["id"] == mid and m.get("status", {}).get("value") == "loaded"
-                             for m in data.get("data", [])):
-            router("/models/unload", "POST", {"model": mid})
-        router("/models?reload=1")
-    return 200, {"ok": True, "model": mid, "backend": backend, "applied": updates}
+        # the new backend up. Busy-safe: apply_ini defers while the model is
+        # mid-request, and the reconciling reload unloads changed children
+        # itself (upstream reads args at load time).
+        res = config_watcher.apply_ini("backend")
+    return 200, {"ok": True, "model": mid, "backend": backend, "applied": updates,
+                 "reload": res if updates else None}
 
 
 def post_model_delete(req):
@@ -1198,8 +1225,8 @@ def post_model_delete(req):
 def post_save(req):
     mid = req.body.get("model")
     clean = _clean_settings(req.body.get("settings", {}))
-    running = _apply_knobs_and_reload(mid, clean)
-    return 200, {"ok": True, "was_running": running}
+    running, rel = _apply_knobs_and_reload(mid, clean)
+    return 200, {"ok": True, "was_running": running, "reload": rel}
 
 
 def post_load(req):
@@ -1239,9 +1266,13 @@ def post_presets_save(req):
     # Re-sync every model bound to this preset: editing "coding" once updates
     # all models using it - the point of binding (issue #2).
     clean = _clean_settings(presets.get(name, {}))
+    rel = None
     for mid in config.bindings_for_preset(name):
-        _apply_knobs_and_reload(mid, clean)
-    return 200, {"ok": True, "presets": presets}
+        _, rel = _apply_knobs_and_reload(mid, clean)
+    out = {"ok": True, "presets": presets}
+    if rel is not None:
+        out["reload"] = rel
+    return 200, out
 
 
 def post_presets_delete(req):
@@ -1272,8 +1303,9 @@ def post_presets_apply(req):
         raise ApiError(400, f"unknown preset: {name}")
     # apply exactly like /api/save so a loaded model reloads with the knobs
     clean = _clean_settings(preset)
-    running = _apply_knobs_and_reload(mid, clean)
-    return 200, {"ok": True, "applied": list(clean), "was_running": running}
+    running, rel = _apply_knobs_and_reload(mid, clean)
+    return 200, {"ok": True, "applied": list(clean), "was_running": running,
+                 "reload": rel}
 
 
 def post_build_start(req):
@@ -1329,8 +1361,7 @@ def post_scan_apply(req):
             keys["spec-type"] = "draft-mtp"
         config.set_keys(e["id"], keys)
     config.apply_ctx_defaults()
-    router("/models?reload=1")
-    return 200, {"ok": True, "added": len(entries)}
+    return 200, {"ok": True, "added": len(entries), "reload": config_watcher.apply_ini("scan")}
 
 
 def post_scan_prune(req):
@@ -1350,7 +1381,7 @@ def post_scan_prune(req):
         if config.remove_section(mid):
             removed.append(mid)
     if removed:
-        router("/models?reload=1")
+        return 200, {"removed": removed, "reload": config_watcher.apply_ini("prune")}
     return 200, {"removed": removed}
 
 
@@ -1478,6 +1509,16 @@ def post_stats_reset(req):
 def _v_bool(v):  return bool(v) if isinstance(v, bool) else None
 def _v_str(v):   return v if isinstance(v, str) else None
 def _v_port(v):  return v if isinstance(v, int) and 1 <= v <= 65535 else None
+
+def _v_num01(v):
+    """Seconds knob: positive number, sane ceiling (0.2..120)."""
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) \
+        and 0.2 <= v <= 120 else None
+
+def _v_reload_grace(v):
+    """Late-window idle grace for the reload busy gate (5..3600)."""
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) \
+        and 5 <= v <= 3600 else None
 def _v_mode(v):  return v if v in ("lite", "advanced") else None
 def _v_theme(v): return v if v in ("", "light", "dark") else None
 def _v_ctx(v):   return v if isinstance(v, int) and 512 <= v <= 1048576 else None
@@ -1547,6 +1588,10 @@ CONFIG_WRITABLE = {
     "eviction_cooldown_secs":  _v_secs,
     "proxy_enabled":           _v_boolish,
     "proxy_port":              _v_port,
+    "watch_config_enabled":    _v_boolish,
+    "watch_config_poll_secs":  _v_num01,
+    "watch_config_quiet_secs": _v_num01,
+    "reload_busy_grace_secs":  _v_reload_grace,
 }
 
 
@@ -1570,11 +1615,12 @@ def post_config(req):
     c = config.update(accepted)
     out = {"ok": True, "config": _public_config(c), "applied": sorted(accepted)}
     # A global ctx-size change rewrites models.ini's [*] section, which the
-    # router reads when it (re)loads models — so re-apply defaults and nudge it.
+    # router reads when it (re)loads models — so re-apply defaults and nudge it
+    # (busy-safe: a [*] change defers while ANY resident model is busy).
     if "ctx_size" in accepted:
         try:
             config.apply_ctx_defaults()
-            router("/models?reload=1")
+            out["reload"] = config_watcher.apply_ini("config")
         except Exception:
             pass
     if rejected:
@@ -1853,6 +1899,7 @@ GET_ROUTES = {
     "/api/build/log":         get_build_log,
     "/api/hub/progress":      get_hub_progress,
     "/api/router/log":        get_router_log,
+    "/api/reload":             get_reload,
     "/api/stats":             get_stats,
     "/api/eviction":          get_eviction,
     "/api/scan/missing":      get_scan_missing,
@@ -1876,6 +1923,7 @@ GET_ROUTES = {
 
 POST_ROUTES = {
     # engine-agnostic (dispatch on the model's backend)
+    "/api/reload/tick":         post_reload_tick,
     "/api/models/load":         post_model_load,
     "/api/models/unload":       post_model_unload,
     "/api/models/save":         post_model_save,

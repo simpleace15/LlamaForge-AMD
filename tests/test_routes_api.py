@@ -4,10 +4,10 @@ Each handler is now a plain function of Req -> (status, payload), so these run
 with no socket and no live router.
 """
 import conftest_paths  # noqa: F401
-import os, tempfile, unittest
+import os, shutil, tempfile, time, unittest
 from unittest import mock
 
-import config, routes
+import config, routes, stats
 from routes import Req, ApiError
 
 
@@ -70,15 +70,48 @@ class ConfigAllowlistTest(unittest.TestCase):
 
 
 class SaveAndPresetTest(unittest.TestCase):
-    """/api/save and /api/presets/apply share the write-then-reload sequence
-    that was duplicated inline in two branches of the old if-chain."""
+    """/api/save, /api/presets/save and /api/presets/apply share the
+    write-then-busy-safe-reconcile path (config_watcher.apply_ini). These run
+    against a REAL tmp models.ini so the watcher's diff vs the last-applied
+    snapshot is honest."""
 
     def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="lf-saveapi-")
+        self._old = (config.CONFIG, config._CONFIG_DIR)
+        config.CONFIG = os.path.join(self.tmp, "config.json")
+        config._CONFIG_DIR = self.tmp
+        self.ini = os.path.join(self.tmp, "models.ini")
+        self.model = os.path.join(self.tmp, "m.gguf")   # sparse stand-in
+        with open(self.model, "wb") as f:
+            f.truncate(1024)
         self.calls = []
-        self.set_keys = mock.patch.object(config, "set_keys",
-                                          side_effect=lambda *a, **k: self.calls.append(("set", a)))
-        self.set_keys.start()
-        self.addCleanup(self.set_keys.stop)
+        self._write_ini("[m]\nmodel = %s\nctx-size = 4096\n" % self.model)
+        self.patch_load = mock.patch.object(
+            config, "load", side_effect=lambda: {
+                **config.DEFAULTS, "models_ini": self.ini})
+        self.patch_load.start()
+        cw = routes.config_watcher
+        cw._last_seen.clear()
+        cw._pending.clear()
+        cw.mark_applied()          # "the router already runs this file"
+        self.addCleanup(self.patch_load.stop)
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        config.CONFIG, config._CONFIG_DIR = self._old
+        cw = routes.config_watcher
+        cw._last_seen.clear()
+        cw._pending.clear()
+        cw._applied_snap.clear()
+        cw._dirty.clear()
+        with stats.TRACKER.lock:
+            stats.TRACKER.data["models"].pop("m", None)
+            stats.TRACKER.data["models"].pop("other", None)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _write_ini(self, text):
+        with open(self.ini, "w", encoding="utf-8") as f:
+            f.write(text)
 
     def _router(self, loaded_ids=()):
         def fake(path, method="GET", body=None, timeout=30):
@@ -89,22 +122,74 @@ class SaveAndPresetTest(unittest.TestCase):
             return 200, {}
         return fake
 
+    def _busy(self, mid):
+        with stats.TRACKER.lock:
+            stats.TRACKER.data["models"][mid] = {
+                "last_used": time.time(), "prompt": 0, "generated": 0}
+
+    def _unbusy(self, mid="m"):
+        with stats.TRACKER.lock:
+            stats.TRACKER.data["models"].pop(mid, None)
+
     def test_save_blank_value_clears_the_key(self):
         with mock.patch.object(routes, "router", self._router()):
             status, out = routes.post_save(Req(body={
                 "model": "m", "settings": {"ctx-size": "4096", "temp": "  "}}))
         self.assertEqual(status, 200)
-        written = [c for c in self.calls if c[0] == "set"][0][1][1]
-        self.assertEqual(written, {"ctx-size": "4096", "temp": None})
+        sect = routes.config.read_sections().get("m", {})
+        self.assertEqual(sect, {"model": self.model, "ctx-size": "4096"})
 
-    def test_save_unloads_a_running_model_before_reload(self):
+    def test_save_reconciles_a_loaded_model_without_explicit_unload(self):
+        # The upstream reconcile (reload=1) unloads CHANGED resident children
+        # itself; the dashboard no longer pre-unloads (it can't tell mid-stream
+        # from idle, and killing a live stream is the busy-gate's job).
         with mock.patch.object(routes, "router", self._router(loaded_ids=["m"])):
             status, out = routes.post_save(
                 Req(body={"model": "m", "settings": {"ctx-size": "8192"}}))
         self.assertTrue(out["was_running"])
         paths = [c[1] for c in self.calls if c[0] == "router"]
-        self.assertIn("/models/unload", paths)
+        self.assertNotIn("/models/unload", paths)
         self.assertIn("/models?reload=1", paths)
+        self.assertTrue(out["reload"]["applied"])
+
+    def test_save_defers_when_the_model_is_mid_request(self):
+        # the busy gate: fresh stats activity means the child is generating;
+        # the save is written but the apply waits (deferred, not killed)
+        self._busy("m")
+        with mock.patch.object(routes, "router", self._router(loaded_ids=["m"])):
+            status, out = routes.post_save(
+                Req(body={"model": "m", "settings": {"ctx-size": "8192"}}))
+        self.assertTrue(out["was_running"])
+        self.assertFalse(out["reload"]["applied"])
+        self.assertEqual(out["reload"]["deferred"], ["m"])
+        paths = [c[1] for c in self.calls if c[0] == "router"]
+        self.assertNotIn("/models?reload=1", paths, "busy slot must not reconcile")
+        self.assertNotIn("/models/unload", paths)
+
+    def test_reload_tick_force_applies_a_deferred_save(self):
+        # /api/reload/tick?force=1 overrules the busy gate on purpose
+        self._busy("m")
+        with mock.patch.object(routes, "router", self._router(loaded_ids=["m"])):
+            routes.post_save(
+                Req(body={"model": "m", "settings": {"ctx-size": "8192"}}))
+            status, out = routes.post_reload_tick(Req(body={"force": True}))
+        self.assertTrue(status == 200 and out["ok"])
+        self.assertTrue(out["result"]["applied"])
+        paths = [c[1] for c in self.calls if c[0] == "router"]
+        self.assertIn("/models?reload=1", paths)
+
+    def test_retried_save_applies_once_the_model_quiets(self):
+        # the defer is sticky-free: when activity goes stale the next save
+        # (or watch tick) applies against the same diff
+        self._busy("m")
+        with mock.patch.object(routes, "router", self._router(loaded_ids=["m"])):
+            _, first = routes.post_save(
+                Req(body={"model": "m", "settings": {"ctx-size": "8192"}}))
+            self.assertFalse(first["reload"]["applied"])
+            self._unbusy()
+            _, second = routes.post_save(
+                Req(body={"model": "m", "settings": {"ctx-size": "8192"}}))
+        self.assertTrue(second["reload"]["applied"])
 
     def test_save_does_not_unload_an_idle_model(self):
         with mock.patch.object(routes, "router", self._router(loaded_ids=[])):
@@ -128,8 +213,8 @@ class SaveAndPresetTest(unittest.TestCase):
                 Req(body={"model": "m", "name": "coding"}))
         self.assertEqual(status, 200)
         self.assertTrue(out["was_running"])
-        written = [c for c in self.calls if c[0] == "set"][0][1][1]
-        self.assertEqual(written, {"temp": "0.2", "ctx-size": None})
+        sect = routes.config.read_sections().get("m", {})
+        self.assertEqual(sect, {"model": self.model, "temp": "0.2"})
 
 
 class ScanPruneTest(unittest.TestCase):

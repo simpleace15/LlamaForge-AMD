@@ -14,6 +14,12 @@ LlamaForge now watches the VRAM pool, not just the resident-model count: when us
 
 See [VRAM-Pressure Auto-Eviction](eviction.md).
 
+## Config hot-reload (llama-swap watch-config parity)
+
+`models.ini` is now watched: edit it in any external editor and the dashboard applies it hot — no restart, no compose recreate. The apply is **busy-safe**: before reconciling, the watcher asks every affected model's live llama-server child whether a request is in flight (`/slots`, with the router's in-flight gauge and token-counter freshness as fallbacks) and defers the whole change until the model goes quiet — a knob save can no longer kill a running stream, and mid-stream saves show up as deferred instead of applied. Unchanged sections are never touched (children keep their residency), changed sections unload with lazy respawn on the next request, and `config.json` edits are detected and surfaced when they still need a router restart. Every decision lands in `logs/reloads.jsonl`; `GET /api/reload` shows the last decision and `POST /api/reload/tick?force=1` reconciles on demand.
+
+See [Configuration](config.md) (`watch_config_*`, `reload_busy_grace_secs`).
+
 ## ik_llama as a second llama-family engine
 
 The Build tab now builds and drives **ik_llama.cpp** alongside stock llama.cpp, switched with one control (`POST /api/engine/switch`). The switch is gated on a capability probe: a binary whose `llama-server` lacks router mode (`--models-preset`) is refused with an explanation rather than taking the router down, and ik_llama keeps its own `models.ini` registry (a `-ikllama` sibling of the main one). Per-model tuning comes along automatically because the knob schema is parsed from whichever binary is active.

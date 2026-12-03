@@ -348,6 +348,12 @@ def main():
                                          {"model": mid}),
         clock=__import__("time").time)
     eviction_watcher.start()
+    try:                    # config-dir watch: external edits apply hot (busy-safe)
+        import config_watcher
+        config_watcher.start()
+        print(f"  config watch: {config_watcher.status()['watched_ini']}")
+    except Exception:
+        pass
     try:                    # swap proxy (llama-swap-style sync relief; off by default)
         if c.get("proxy_enabled"):
             import swap_proxy

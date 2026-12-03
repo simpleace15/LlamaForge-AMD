@@ -218,8 +218,13 @@ class StatsTracker:
                 metrics = scraped.get(model, {})
                 p = metrics.get(M_PROMPT_TOTAL, 0.0)
                 g = metrics.get(M_GEN_TOTAL, 0.0)
-                tot_req += int(metrics.get(M_REQ_PROCESSING, 0.0))
+                reqs = int(metrics.get(M_REQ_PROCESSING, 0.0))
+                tot_req += reqs
                 self._model(model)["loaded_secs"] += POLL_SECS
+                # per-model in-flight gauge -> the config-watcher's busy gate
+                # (tier-2 signal when the child's own /slots is unreachable)
+                if (self._model(model).get("reqs") or 0) != reqs or reqs:
+                    self._model(model)["reqs"] = reqs
                 self._dirty = True
                 prev = self._prev.get(model)
                 if prev is not None:

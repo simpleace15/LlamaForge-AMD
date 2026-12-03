@@ -15,5 +15,9 @@
   "cmake_flags": {},
   "amd_gpu_targets": "",
   "amd_backend": "rocm",
-  "git_remote": "https://github.com/ggml-org/llama.cpp"
+  "git_remote": "https://github.com/ggml-org/llama.cpp",
+  "watch_config_enabled": true,
+  "watch_config_poll_secs": 2.0,
+  "watch_config_quiet_secs": 1.5,
+  "reload_busy_grace_secs": 15.0
 }

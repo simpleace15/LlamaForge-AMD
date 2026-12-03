@@ -56,8 +56,12 @@ order: 1
 | `eviction_cooldown_secs` | int (0–86400) | `300` | After an eviction, a model is skipped for this long (anti-flapping). |
 | `proxy_enabled` | bool | `False` | Swap proxy in front of the router (llama-swap-style sync relief). Restart the panel to bind the port. |
 | `proxy_port` | int (1–65535) | `8081` | Port the swap proxy listens on when enabled. |
+| `watch_config_enabled` | bool | `True` | Watch `models.ini` (and detect `config.json` edits) so changes apply without a restart. Dashboard saves always reconcile; this adds external editors. |
+| `watch_config_poll_secs` | number | `2.0` | Watch cadence. |
+| `watch_config_quiet_secs` | number | `1.5` | A file must be stable this long before the watcher applies it (debounce for multi-save editors). |
+| `reload_busy_grace_secs` | number | `15.0` | Reconciles defer while an affected model is mid-request; the gate reads the child's live `/slots` state first, falling back to the in-flight gauge and token-counter freshness. |
 
-45 keys total, matching `DEFAULTS` in `backend/config.py`.
+49 keys total, matching `DEFAULTS` in `backend/config.py`.
 
 ## Loading and saving
 
