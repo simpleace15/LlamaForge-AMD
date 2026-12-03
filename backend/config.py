@@ -38,7 +38,7 @@ DEFAULTS = {
     "router_host": "127.0.0.1",               # 127.0.0.1 = local only, 0.0.0.0 = reachable on the LAN
     "router_api_key": "",                     # required by clients when router_host != 127.0.0.1
     "wsl_distro":  "",                        # WSL distro that runs vLLM ("" = auto-pick default)
-    "vllm_port":   8081,                      # port vLLM serves on (WSL localhost-forwarded to Windows)
+    "vllm_port":   8082,                      # port vLLM serves on (WSL localhost-forwarded to Windows) — NOT 8081, that's proxy_port
     "cmake_flags": {},                       # persisted build flags (from hardware detect)
     "amd_gpu_targets": "",                   # AMDGPU_TARGETS for ROCm/HIP builds ("" = auto-detect, else e.g. "gfx1030;gfx1100")
     "amd_backend": "rocm",                   # AMD accelerator: "rocm" (GGML_HIP) or "vulkan" (GGML_VULKAN)

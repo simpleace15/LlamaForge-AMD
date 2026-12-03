@@ -992,6 +992,36 @@ def post_profiles_clear(req):
     return 200, {"ok": True, "active": ""}
 
 
+def get_v1_models(req):
+    """OpenAI-style model list for the playground selector (and any client
+    that pokes the panel). Reflects the active routing profile the same way
+    the swap proxy does: pin targets show their public ids."""
+    c = cfg()
+    pins = {}
+    try:
+        import swap_proxy
+        pins, _ = swap_proxy.active_pins(c)
+        sp = swap_proxy
+    except Exception:
+        sp = None
+    req_url = router_base() + "/v1/models"
+    headers = {}
+    if c.get("router_api_key", ""):
+        headers["Authorization"] = "Bearer " + c["router_api_key"]
+    try:
+        r = urllib.request.Request(req_url, headers=headers)
+        with urllib.request.urlopen(r, timeout=10) as resp:
+            payload = json.loads(resp.read().decode(errors="replace"))
+    except Exception as e:
+        raise ApiError(504, f"router unreachable: {e}")
+    if pins and sp is not None:
+        try:
+            payload = sp.reflect_models(payload, c)
+        except Exception:
+            pass
+    return 200, payload
+
+
 def get_metrics(req):
     """Prometheus exposition on the panel (llama-swap /metrics parity)."""
     if not cfg().get("metrics_enabled", True):
@@ -2020,6 +2050,7 @@ GET_ROUTES = {
     "/api/profiles":           get_profiles,
     "/api/profiles/switch":    post_profiles_switch,
     "/api/slots":              get_slots,
+    "/v1/models":              get_v1_models,
     "/metrics":                get_metrics,
     "/api/stats":             get_stats,
     "/api/eviction":          get_eviction,

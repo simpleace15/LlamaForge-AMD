@@ -23,7 +23,7 @@ order: 1
 | `router_host` | string | `"127.0.0.1"` | Router bind address. `127.0.0.1` = local only; `0.0.0.0` = reachable on the LAN. |
 | `router_api_key` | string | `""` | API key required from clients when `router_host` is not `127.0.0.1`. |
 | `wsl_distro` | string | `""` | WSL distro that runs vLLM. Empty string auto-picks the default distro. |
-| `vllm_port` | int | `8081` | Port vLLM serves on inside WSL (localhost-forwarded to Windows). |
+| `vllm_port` | int | `8082` | Port vLLM serves on inside WSL (localhost-forwarded to Windows). Kept off 8081 deliberately — that's `proxy_port`. |
 | `cmake_flags` | object | `{}` | Persisted CMake build flags, normally seeded from hardware detection. |
 | `amd_gpu_targets` | string | `""` | `AMDGPU_TARGETS` for ROCm/HIP builds. Empty = auto-detect from the installed AMD GPUs (falling back to a broad default); otherwise a `;`-joined list, e.g. `"gfx1030;gfx1100"`. |
 | `amd_backend` | string | `"rocm"` | AMD accelerator: `"rocm"` (GGML_HIP) or `"vulkan"` (GGML_VULKAN). On the dual-backend image this is a runtime toggle — the router is restarted with `--device ROCm0,...` or `--device Vulkan0,...`. Vulkan is the right choice on RDNA2 (gfx1030) cards with no matrix cores, where ROCm's multi-GPU split collapses to ~7 tok/s but Vulkan holds ~16 tok/s. |

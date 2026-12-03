@@ -286,10 +286,12 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         self._pass()
 
     def _fetch_json_upstream(self, path):
-        """GET + parse one upstream JSON document; (None, None) on failure."""
+        """GET + parse one upstream JSON document; (None, None) on failure.
+        Relays the client's own headers (Authorization survives a router API
+        key) with the standard Host rewrite."""
         import urllib.request as _ur
         req = _ur.Request(self._router_url() + path, method="GET",
-                          headers={"Host": f"127.0.0.1:{config.load()['router_port']}"})
+                          headers=self._relay_headers())
         try:
             with _ur.urlopen(req, timeout=15) as r:
                 return r.status, json.loads(r.read().decode(errors="replace"))
