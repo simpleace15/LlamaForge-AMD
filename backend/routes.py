@@ -18,7 +18,7 @@ content_type. Raising ApiError(status, message) produces {"error": message}.
 Streaming responses (the Anthropic and OpenAI SSE proxies) are not in these
 tables: they write to the socket themselves and stay in server.py.
 """
-import json, os, re, subprocess, sys, urllib.request, urllib.error, urllib.parse
+import json, os, re, subprocess, sys, time, urllib.request, urllib.error, urllib.parse
 
 import config, argspec, hardware, osplat, prereqs, scanner, hub, router_ctl, stats
 import autotune, anthropic_shim, agentsetup, wiki, docs
@@ -27,6 +27,8 @@ import wsl, vllm_ctl, vllm_registry, vllm_setup, vllm_job, vllm_hub, vllm_downlo
 import gguf, diag, backends
 import config_watcher
 import feed
+import batchapi
+import batchrun
 import metrics as metrics_mod
 import coresidency
 from builder import BuildManager
@@ -1035,6 +1037,235 @@ def get_feed(req):
     except Exception as e:
         out["engine_news"], out["engine_error"] = [], str(e)
     return 200, out
+
+
+# -------------------------------------------------- OpenAI Batch API (port 2)
+# llamaforge port of upstream's /v1/files + /v1/batches (batchapi/batchrun):
+# uploads + batch jobs run against the router one request at a time, with the
+# SAME auth as the panel chat shim. Store under <repo>/batches; a restarted
+# panel continues where it stopped (at most one request re-sent).
+BATCH_DIR = os.path.join(ROOT, "batches")
+
+
+def _batch_send(body):
+    """Runner edge: send one chat completion through the panel's router
+    proxy (routing-profile remap applies). 599 = never reached the router."""
+    code, res = _router_openai(body)
+    if code == 599:
+        raise OSError(str((res or {}).get("error") or "router unreachable"))
+    return code, res
+
+
+def _batch_wait_loaded(mid, deadline_secs=600, clock=time.time):
+    """Runner edge: make sure `mid` is resident. Loads go through the same
+    co-residency gate as panel loads; polls until loaded (or raises). A
+    SLEEPING slot counts as resident: llama.cpp's router refuses
+    /models/load on an existing slot ("model is already running") and wakes
+    the child lazily on the next request to it."""
+    st, models = router("/models")
+    if st == 200:
+        cur = next((m for m in (models or {}).get("data", [])
+                    if m.get("id") == mid), None)
+        if cur and cur.get("status", {}).get("value") in ("loaded",
+                                                          "sleeping"):
+            return
+    _coresidency_gate(mid)
+    code, res = router("/models/load", "POST", {"model": mid})
+    if code != 200:
+        # resident-but-sleeping races the read above: a refusal to load an
+        # existing slot means it is (sleeping-)resident after all
+        st, models = router("/models")
+        cur = next((m for m in (models or {}).get("data", [])
+                    if st == 200 and m.get("id") == mid), None)
+        if cur and cur.get("status", {}).get("value") in ("loaded",
+                                                          "sleeping"):
+            return
+        raise RuntimeError(str((res or {}).get("error")
+                               or f"load {mid} refused"))
+    deadline = clock() + deadline_secs
+    while clock() < deadline:
+        st, models = router("/models")
+        cur = next((m for m in (models or {}).get("data", [])
+                    if st == 200 and m.get("id") == mid), None)
+        val = (cur or {}).get("status", {}).get("value")
+        if val == "loaded":
+            return
+        if val == "failed":
+            raise RuntimeError(f"{mid} failed to load")
+        time.sleep(2)
+    raise RuntimeError(f"{mid} load timed out")
+
+
+def _batch_busy():
+    """Runner edge: another load churns slots - a batch waits its turn."""
+    st, models = router("/models")
+    if st != 200:
+        return True
+    return any(m.get("status", {}).get("value") == "loading"
+               for m in (models or {}).get("data", []))
+
+
+def _batch_last_activity():
+    """Runner edge: latest panel-visible engine activity, for idle-gated batches."""
+    try:
+        rows = (stats.TRACKER.summary() or {}).get("per_model") or []
+        ts = [r.get("last_used") or 0 for r in rows]
+        return max(ts) if ts else None
+    except Exception:
+        return None
+
+
+def _batch_ensure(mid):
+    """Runner edge: a batch pins its model before its first request."""
+    if mid:
+        _batch_wait_loaded(mid)
+
+
+BATCHES = batchrun.Runner(
+    batchrun.Store(BATCH_DIR), _batch_send, _batch_ensure,
+    _batch_busy, _batch_last_activity)
+
+
+def _openai_err(status, message, kind="invalid_request_error"):
+    return status, {"error": {"message": str(message), "type": kind,
+                              "param": None, "code": None}}
+
+
+def _batch_auth(req):
+    if not _shim_auth_ok(req.headers):
+        raise ApiError(401, "invalid key")
+
+
+def _oai_wrap(fn):
+    """OpenAI-shaped errors ({error: {...}}) for the /v1 batch routes - the
+    bare ApiError dict shape would confuse unmodified SDKs."""
+    def wrapped(req):
+        try:
+            _batch_auth(req)
+            return fn(req)
+        except ApiError as e:
+            kind = ("authentication_error" if e.status == 401
+                    else "invalid_request_error")
+            return _openai_err(e.status, e.message, kind)
+        except LookupError as e:
+            return _openai_err(404, str(e).strip("'\""), "invalid_request_error")
+        except ValueError as e:
+            return _openai_err(400, str(e), "invalid_request_error")
+        except OSError as e:
+            return _openai_err(502, str(e), "api_error")
+    return wrapped
+
+
+def _tail_id(req, prefix, kind, suffix=""):
+    """/v1/files/<id>[suffix] -> id, or 404."""
+    rest = req.path[len(prefix):]
+    if suffix:
+        if not rest.endswith(suffix):
+            raise ApiError(404, "not found")
+        rest = rest[:-len(suffix)]
+    if not batchapi.valid_id(rest, kind):
+        raise ApiError(404, "not found")
+    return rest
+
+
+@_oai_wrap
+def get_v1_files(req):
+    return 200, {"object": "list",
+                 "data": BATCHES.store.files(), "has_more": False}
+
+
+@_oai_wrap
+def get_v1_file_item(req):
+    fid = _tail_id(req, "/v1/files/", "file")
+    f = BATCHES.store.file(fid)
+    if f is None:
+        raise LookupError(f"no such file: {fid}")
+    return 200, f
+
+
+@_oai_wrap
+def get_v1_file_content(req):
+    fid = _tail_id(req, "/v1/files/", "file", "/content")
+    data = BATCHES.store.content(fid)
+    if data is None:
+        raise LookupError(f"no such file: {fid}")
+    return 200, data, "application/jsonl"
+
+
+@_oai_wrap
+def get_v1_batches(req):
+    names = {f["id"]: f["filename"] for f in BATCHES.store.files()}
+    out = []
+    for b in BATCHES.store.batches():
+        o = batchapi.batch_object(b)
+        o["input_filename"] = names.get(b.get("input_file_id"), "")
+        out.append(o)
+    return 200, {"object": "list", "data": out, "has_more": False}
+
+
+@_oai_wrap
+def get_v1_batch_item(req):
+    bid = _tail_id(req, "/v1/batches/", "batch")
+    b = BATCHES.store.batch(bid)
+    if b is None:
+        raise LookupError(f"no such batch: {bid}")
+    return 200, batchapi.batch_object(b)
+
+
+@_oai_wrap
+def get_v1_batch_output(req):
+    bid = _tail_id(req, "/v1/batches/", "batch", "/output")
+    b = BATCHES.store.batch(bid)
+    data = BATCHES.store.content((b or {}).get("output_file_id") or "")
+    if b is None or b.get("status") != "completed" or data is None:
+        raise LookupError("batch output not available yet")
+    return 200, data, "application/jsonl"
+
+
+@_oai_wrap
+def get_v1_batch_errors(req):
+    bid = _tail_id(req, "/v1/batches/", "batch", "/errors")
+    b = BATCHES.store.batch(bid)
+    data = BATCHES.store.content((b or {}).get("error_file_id") or "")
+    if b is None or data is None:
+        raise LookupError("error file not available")
+    return 200, data, "application/jsonl"
+
+
+@_oai_wrap
+def post_v1_files(req):
+    """Multipart upload (server.py passes _multipart/_ctype) or JSON. Mirrors
+    upstream's dual-shape handler so unmodified SDKs and the panel both work."""
+    b = req.body
+    if "_multipart" in b:
+        up = batchapi.parse_multipart(b.get("_ctype"), b["_multipart"] or b"")
+        name, purpose, data = up["filename"], up["purpose"], up["content"]
+    else:
+        if not isinstance(b.get("content"), str):
+            raise ValueError("content must be the file's text")
+        name = os.path.basename(
+            str(b.get("filename") or "upload.jsonl").replace("\\", "/")) \
+            or "upload.jsonl"
+        purpose, data = b.get("purpose"), b.get("content").encode("utf-8")
+    return 200, BATCHES.store.add_file(name, purpose, data)
+
+
+@_oai_wrap
+def post_v1_batches(req):
+    b = BATCHES.create(
+        req.body.get("input_file_id") or "",
+        req.body.get("endpoint") or "/v1/chat/completions",
+        req.body.get("completion_window") or "24h",
+        metadata=req.body.get("metadata"),
+        when=req.body.get("when") or "now")
+    return 200, batchapi.batch_object(b)
+
+
+@_oai_wrap
+def post_v1_batch_cancel(req):
+    bid = _tail_id(req, "/v1/batches/", "batch", "/cancel")
+    b = BATCHES.cancel(bid)
+    return 200, batchapi.batch_object(b)
 
 
 def get_metrics(req):
@@ -2149,6 +2380,37 @@ POST_ROUTES = {
     "/api/wiki/profile/delete": post_wiki_profile_delete,
     "/api/wiki/active":         post_wiki_active,
     "/api/wiki/export":         post_wiki_export,
+}
+
+
+def get_v1_batch_file_dispatch(req):
+    """GET /v1/files/<id>[content] -> object or raw jsonl content."""
+    return (get_v1_file_content if req.path.endswith("/content")
+            else get_v1_file_item)(req)
+
+
+def get_v1_batch_item_dispatch(req):
+    """GET /v1/batches/<id>[output|errors] -> object or raw jsonl content."""
+    sub = (get_v1_batch_output if req.path.endswith("/output")
+           else get_v1_batch_errors if req.path.endswith("/errors")
+           else get_v1_batch_item)
+    return sub(req)
+
+
+# /v1/files + /v1/batches (Batch API port): exact + prefix routes. POST
+# /v1/files carries a raw multipart body, so it dispatches from
+# POST_RAW_ROUTES before the JSON body parse in server.py.
+GET_ROUTES["/v1/files"] = get_v1_files
+GET_ROUTES["/v1/batches"] = get_v1_batches
+POST_ROUTES["/v1/batches"] = post_v1_batches
+POST_RAW_ROUTES = {"/v1/files": post_v1_files}
+
+PREFIX_GET_ROUTES = {
+    "/v1/files/":   get_v1_batch_file_dispatch,
+    "/v1/batches/": get_v1_batch_item_dispatch,
+}
+PREFIX_POST_ROUTES = {
+    "/v1/batches/": post_v1_batch_cancel,      # /cancel suffix only
 }
 
 

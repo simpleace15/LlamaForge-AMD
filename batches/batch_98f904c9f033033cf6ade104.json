@@ -1,0 +1,39 @@
+{
+  "id": "batch_98f904c9f033033cf6ade104",
+  "endpoint": "/v1/chat/completions",
+  "errors": {
+    "object": "list",
+    "data": [
+      {
+        "code": "model_load_failed",
+        "message": "{'code': 400, 'message': 'model is already running', 'type': 'invalid_request_error'}",
+        "line": null
+      }
+    ]
+  },
+  "input_file_id": "file-41c1bdf115ff15ff497cef6b",
+  "completion_window": "24h",
+  "status": "failed",
+  "output_file_id": null,
+  "error_file_id": null,
+  "created_at": 1796274575,
+  "in_progress_at": 1796274576,
+  "expires_at": 1796360975,
+  "finalizing_at": null,
+  "completed_at": null,
+  "failed_at": 1796274576,
+  "expired_at": null,
+  "cancelling_at": null,
+  "cancelled_at": null,
+  "request_counts": {
+    "total": 3,
+    "completed": 0,
+    "failed": 0
+  },
+  "metadata": {},
+  "model": "a",
+  "when": "now",
+  "next_line": 0,
+  "_out": "file-4c27aaeafed3c1662f11bcb3",
+  "_err": "file-994d0dce1d358ddf0ce6b6b3"
+}

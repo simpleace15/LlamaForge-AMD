@@ -112,13 +112,19 @@ class H(BaseHTTPRequestHandler):
                 self._send(403, {"error": "cross-origin request refused"})
                 return True
         if method == "POST":
+            # Batch-API SDK uploads carry a real multipart body - exempted here
+            # and authenticated inside their handler (same auth as /v1 chat).
+            is_sdk_upload = self.p_raw_path() in routes.POST_RAW_ROUTES
             # A cross-site <form> can only send urlencoded/multipart/text-plain.
             # Requiring JSON means a forged post needs a preflight it can't pass.
             ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-            if ctype and ctype != "application/json":
+            if ctype and ctype != "application/json" and not is_sdk_upload:
                 self._send(415, {"error": "Content-Type must be application/json"})
                 return True
         return False
+
+    def p_raw_path(self):
+        return self.path.split("?")[0]
 
     def _vllm_gate(self, p):
         """vLLM rides on WSL2; short-circuit its routes on Linux/macOS."""
@@ -167,6 +173,10 @@ class H(BaseHTTPRequestHandler):
 
         handler = routes.GET_ROUTES.get(p)
         if not handler:
+            reqp = Req(qs=qs, headers=self._headers_lower(), path=p)
+            for pre, h in getattr(routes, "PREFIX_GET_ROUTES", {}).items():
+                if p.startswith(pre):
+                    return self._run(h, reqp)
             return self._send(404, {"error": "not found"})
         return self._run(handler, Req(qs=qs, headers=self._headers_lower(), path=p))
 
@@ -174,17 +184,24 @@ class H(BaseHTTPRequestHandler):
         if self._guard("POST"):
             return
         n = int(self.headers.get("Content-Length", 0) or 0)
+        raw = self.rfile.read(n) if n else b""
+        p = self.path.split("?")[0]
+        headers = self._headers_lower()
+        # Batch-API file upload: a raw multipart body, not JSON (routes
+        # passes _multipart/_ctype through so the handler sees both shapes)
+        if p in routes.POST_RAW_ROUTES:
+            body = {"_multipart": raw, "_ctype": self.headers.get("Content-Type") or ""}
+            return self._run(routes.POST_RAW_ROUTES[p],
+                             Req(body=body, headers=headers, path=p))
         try:
-            body = json.loads(self.rfile.read(n) or "{}") if n else {}
+            body = json.loads(raw or "{}") if raw else {}
         except ValueError:
             return self._send(400, {"error": "invalid JSON body"})
         if not isinstance(body, dict):
             return self._send(400, {"error": "body must be a JSON object"})
-        p = self.path.split("?")[0]
         if self._vllm_gate(p):
             return
 
-        headers = self._headers_lower()
         # Streaming routes own their response, so they can't go in the table.
         if p == "/v1/messages":
             if not routes.cfg().get("anthropic_shim_enabled", True):
@@ -211,6 +228,10 @@ class H(BaseHTTPRequestHandler):
 
         handler = routes.POST_ROUTES.get(p)
         if not handler:
+            reqp = Req(body=body, headers=headers, path=p)
+            for pre, h in getattr(routes, "PREFIX_POST_ROUTES", {}).items():
+                if p.startswith(pre):
+                    return self._run(h, reqp)
             return self._send(404, {"error": "not found"})
         return self._run(handler, Req(body=body, headers=headers, path=p))
 
@@ -384,6 +405,11 @@ def main():
         import config_watcher
         config_watcher.start()
         print(f"  config watch: {config_watcher.status()['watched_ini']}")
+    except Exception:
+        pass
+    try:                    # batch runner (OpenAI /v1/batches port)
+        routes.BATCHES.start()
+        print("  batches: runner started")
     except Exception:
         pass
     try:                    # item 6: startup preloads (fit-checked, log-and-continue)
