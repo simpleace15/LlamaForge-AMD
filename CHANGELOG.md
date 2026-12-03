@@ -28,6 +28,58 @@ desktop app now). Each port lands as its own self-contained module.
 - Live-verified: real GitHub releases parse and filter (b12938 Ergo, b12898
   Apertus v1.5, ...).
 
+## 2026-12-02 — selective upstream port (wave 2): batch API, recipes, measured footprints, MCP
+
+- **Ported `backend/batchapi.py` + `backend/batchrun.py` verbatim** (MIT, 41
+  upstream tests pass unchanged): an OpenAI Batch API on the panel.
+  `POST /v1/files` (multipart `purpose=batch`), `POST /v1/batches`
+  (`{"input_file_id", "endpoint", "completion_window"}`), plus retrieve/
+  cancel/`/output`/`/errors`. The runner plays requests through the router
+  proxy **one at a time** (routing-profile remap applies), persists progress
+  per line so a restarted panel resumes (worst case one re-sent request), and
+  can idle-gate (`"when"` ≠ `"now"`) — it waits for engine silence before
+  starting. A `sleeping` resident counts as loaded (the router wakes lazily
+  and refuses a redundant `/models/load`).
+- **Ported `backend/recipes.py` verbatim** (MIT, 32 upstream tests pass): the
+  shareable-knob allowlist (tuning-only knobs — ctx-size, KV/offload/spec-
+  decode... — with denylists for paths/hosts/keys/server behavior) and
+  `parse()` as the trust boundary. Fork wiring: `POST /api/recipes/import`
+  validates a stranger's recipe and installs it as a **panel preset**
+  (applies on any model from the Models tab; knobs not in the allowlist are
+  dropped and reported, never silently applied); `POST /api/recipes/export`
+  turns a preset (+ optional model id/path for HF provenance) back into a
+  recipe. Engine pins stay out by design (image-managed fork). Two of
+  upstream's own test fixtures used private-IP literals; reshaped to
+  `*.example.com` for this repo's commit guard.
+- **Measured footprints, fork-native** (`backend/footprint.py`): upstream's
+  footprint module binds their slots engine, so the *idea* was ported instead
+  of the code: the first load of a slot records its real per-device fdinfo
+  VRAM as `slot_specs[mid].measured_mib` (+ `measured_at`), audited to
+  `logs/coresidency.jsonl`, opt-out via `footprint_learn` (default on). The
+  co-residency weight resolution is now **measured > declared GGUF size >
+  vram_predict** — pools get real numbers as soon as a model has run at
+  least once. (The CPU-only dev rig reports no fdinfo VRAM; learning
+  correctly abstains there.)
+- **Fork-native MCP server** (`backend/mcp_server.py`): stdio MCP (
+  newline-delimited JSON-RPC) speaking to the panel API — `llamaforge_models`,
+  `llamaforge_slots`, `llamaforge_load`, `llamaforge_unload`,
+  `llamaforge_chat`, `llamaforge_logs`. Reads `panel_port`/`router_api_key`
+  from the same `LLAMAFORGE_CONFIG_DIR` as the panel; never writes config.
+  Upstream's mcp_server binds their Profiles engine and was fork-native
+  instead. Live-verified: handshake, tools/list, and models listing against
+  the running panel (including profile-reflected public ids).
+- **Real bug found + fixed while verifying**: the router refuses
+  `/models/load` on a resident (incl. SLEEPING) slot with "model is already
+  running" — the panel's quick-load (`/api/load`, `/api/models/load`) and the
+  v2 preloader both surfaced that as an error. All three now treat a refused
+  load of a resident slot as a wake/success.
+- Docs: config.md `footprint_learn` row (58 keys; batch/recipes/MCP live in
+  docs/whats-new), README agent section notes the Batch API + MCP server.
+- Tests: `test_batch_ports.py` (41 upstream parity), `test_recipes.py`
+  (32 upstream parity + 7 skipped upstream-wiring), `test_recipes_wiring.py`
+  (+4), `test_footprint.py` (+6), `test_mcp_server.py` (+8). Suite:
+  **803 passed / 9 skipped / 8 subtests**.
+
 Wave-2 shortlist (assessed, not yet ported): `batchapi.py` + `batchrun.py`
 (OpenAI Batch API served by the panel — unmodified SDKs work), measured
 `footprint.py` (would replace our GGUF-size co-residency heuristic with real

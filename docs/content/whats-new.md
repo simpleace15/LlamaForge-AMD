@@ -32,6 +32,38 @@ Three UI additions in the llama-swap spirit: a **Playground** tab (streaming cha
 
 Capacity is now declarative instead of tribal knowledge: declare `coresidency_pools` (per-device, e.g. `pci:0000:83:00.0`) and optional `slot_specs` (pool, weight, KV-at-full, allow/deny) in `config.json`, and panel loads that would exceed a pool are **refused with a numbered reason** — never silently shrunk. With `coresidency_auto_evict` (default on), making room evicts the lowest-value resident (your existing `eviction_policy` priorities decide value; `never` slots like embeddings are near-immortal, busy slots are untouchable, and a request never displaces a resident of equal or higher value), and every decision lands in `logs/coresidency.jsonl`. The eviction watcher gains per-pool relief for declared device pools (fdinfo places each child on its GPU; aggregate relief is unchanged). Sleeping residents pay weight-only in the accounting. Unlisted slots and undeclared pools keep today's free co-residency.
 
+## Selective upstream ports (wave 1 + 2)
+
+Policy: cherry-pick individual upstream (`dadwritestech/LlamaForge`) modules that
+make this fork better instead of full-sync runs — the two projects share a name,
+not a direction anymore. Each port is a self-contained module + wiring + upstream
+tests ported alongside when possible.
+
+- **"New this week" engine feed** (`feed.py`, verbatim; `GET /api/feed`, card on
+  Build/Update): what models llama.cpp just learned to run, marked against the
+  running engine's build.
+- **OpenAI Batch API** (`batchapi`/`batchrun`, verbatim; 41 upstream tests pass
+  unchanged): `POST/GET /v1/files`, `POST/GET /v1/batches` (+ output/errors/
+  cancel) — unmodified OpenAI SDKs can bulk-run against the panel. Requests go
+  one at a time through the router proxy (profile remap applies), resumed
+  across panel restarts.
+- **Shared recipes** (`recipes.py`, verbatim; 32 upstream tests pass): POST
+  `/api/recipes/import` validates a stranger's recipe and saves it as a panel
+  preset; POST `/api/recipes/export` turns a preset (+ optional model context)
+  into a shareable recipe.
+- **Measured footprints** (`footprint.py`, fork-native adaptation): first load
+  records real per-device fdinfo VRAM as `slot_specs[mid].measured_mib`
+  (`footprint_learn`, default on), and `coresidency` fit-checks prefer
+  measured > declared > GGUF-size.
+- **MCP server** (`mcp_server.py`, fork-native): stdio MCP over the panel API —
+  models/slots/load/unload/chat/logs. Register with
+  `LLAMAFORGE_CONFIG_DIR=<dir> python backend/mcp_server.py`.
+
+Deliberately not ported: Elastic VRAM + Game mode (NVIDIA-only), Voice/TTS/STT
+(needs llama-tts in the image), Phone remote (security-sensitive), Windows
+installers/start-at-login, Auto-Forge (its measuring sandbox will inform a
+future wave after evaluating against the rig).
+
 ## Startup preloads
 
 `preload_slots` names slots to ensure loaded once the router is up at panel start (a generalization of upstream per-section `load-on-startup`). Each preload goes through the co-residency gate and, on failure, is logged to `logs/coresidency.jsonl` and skipped — a bad preload never blocks router start, and lazy loads still work after.

@@ -78,6 +78,9 @@ wires popular coding agents up in one click:
 - **OpenAI-compatible** `/v1/chat/completions` (the llama.cpp router) and an
   **Anthropic-compatible** `POST /v1/messages` **shim** on the panel — full SSE
   streaming and tool use — so tools built for either API run against local models.
+  An **OpenAI Batch API** (`/v1/files`, `/v1/batches`) is also served, and a
+  **stdio MCP server** lets MCP clients drive the panel
+  (`LLAMAFORGE_CONFIG_DIR=<dir> python backend/mcp_server.py`).
 - **One-click "Connect an Agent"** generates, and optionally writes, the config for
   **Claude Code**, **Codex**, and **pi.dev** pointed at your endpoint (Claude Code
   scoped to `127.0.0.1`; any file it touches is backed up first).
