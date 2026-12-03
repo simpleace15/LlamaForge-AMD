@@ -99,6 +99,7 @@ DEFAULTS = {
     "preload_slots": [],                      # slots ensured loaded once the router is up (fit-checked)
     "active_profile": "",                     # active routing profile name; "" = no remapping
     "profiles": {},                           # name -> {"pins": {public_id: real_slot_id}}
+    "footprint_learn": True,                  # learn per-slot measured VRAM into slot_specs (coresidency accuracy)
 }
 
 def load():

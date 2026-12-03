@@ -81,8 +81,13 @@ def pools(cfg=None):
 
 # ------------------------------------------------------------------- costs
 def auto_weight_gib(mid, sections, cfg=None, predictor=None):
-    """GGUF file size in GiB (the always-correct lower bound of the weight
-    cost), else the vram_predict estimate when a path exists."""
+    """Weight resolution order: MEASURED (observed VRAM, from footprint
+    learning) > declared GGUF size > vram_predict estimate. Unknown footprint
+    => 0 (uncheckable, never free)."""
+    spec = ((cfg or {}).get("slot_specs") or {}).get(mid) or {}
+    measured = spec.get("measured_mib") or 0
+    if isinstance(measured, (int, float)) and measured > 0:
+        return measured / 1024
     sect = (sections or {}).get(mid) or {}
     path = sect.get("model") or ""
     if path and os.path.exists(path):

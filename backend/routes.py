@@ -30,8 +30,11 @@ import feed
 import recipes
 import batchapi
 import batchrun
+import footprint
 import metrics as metrics_mod
 import coresidency
+footprint._inject(lambda: metrics_mod.slot_report(),
+                  log=__import__("coresidency").log_decision)
 from builder import BuildManager
 
 # vLLM is managed through WSL2, so the whole vLLM surface is Windows-only.
@@ -1466,6 +1469,12 @@ def _backend_for(req):
 def post_model_load(req):
     mid, backend = _backend_for(req)
     ok, err = backend.load(mid)
+    if ok and (req.body.get("backend") or "llamacpp") == "llamacpp" \
+            and footprint.enabled():
+        try:
+            footprint.start_learning(mid)
+        except Exception:
+            pass
     return (200 if ok else 400), {"ok": ok, "error": err, "backend": backend.name}
 
 
@@ -1618,10 +1627,33 @@ def _coresidency_gate(mid):
     raise ApiError(409, f"won't fit: {decision['reason']}")
 
 
+def _load_ok(mid, code, res):
+    """A router /models/load refusal "model is already running" on a slot
+    that IS resident (loaded or SLEEPING) is a wake, not a failure: the child
+    restarts lazily on the next request. Anything else stays an error."""
+    if code == 200:
+        return True
+    msg = str((res or {}).get("message") or (res or {}).get("error") or "")
+    if "already running" not in msg.lower():
+        return False
+    st, models = router("/models")
+    cur = next((m for m in (models or {}).get("data", [])
+                if st == 200 and m.get("id") == mid), None)
+    return bool(cur) and cur.get("status", {}).get("value") in ("loaded",
+                                                                "sleeping")
+
+
 def post_load(req):
     _coresidency_gate(req.body.get("model") or "")
     code, res = router("/models/load", "POST", {"model": req.body.get("model")})
-    return (200 if code == 200 else 400), res
+    if _load_ok(req.body.get("model") or "", code, res):
+        if footprint.enabled():
+            try:
+                footprint.start_learning(req.body.get("model") or "")
+            except Exception:
+                pass
+        return 200, {"success": True}
+    return 400, {"error": str(res)}
 
 
 def post_unload(req):
@@ -1986,6 +2018,7 @@ CONFIG_WRITABLE = {
     "coresidency_enabled":     _v_boolish,
     "coresidency_auto_evict":  _v_boolish,
     "active_profile":          _v_str,
+    "footprint_learn":         _v_boolish,
 }
 
 

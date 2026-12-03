@@ -63,15 +63,29 @@ def run_once(deadline, cfg=None):
             if _gate is not None:
                 _gate(mid)               # raises on fit refusal
             code, res = _router("/models/load", "POST", {"model": mid})
-            if code == 200:
-                _state["loaded"].append(mid)
-                if _log:
-                    _log(trigger="preload", requested=mid, action="loaded")
-            else:
+            if code != 200:              # resident-but-sleeping: load of an
+                try:                     # existing slot = it is resident
+                    st, data = _router("/models")
+                    cur = next((m for m in (data or {}).get("data", [])
+                                if (m.get("id") == mid
+                                    and m.get("status", {}).get("value")
+                                    in ("loaded", "sleeping"))), None)
+                    if cur:
+                        _state["loaded"].append(mid)
+                        if _log:
+                            _log(trigger="preload", requested=mid,
+                                 action="loaded", note="already resident")
+                        continue
+                except Exception:
+                    pass
                 _state["refused"].append(mid)
                 if _log:
                     _log(trigger="preload", requested=mid, action="failed",
                          reason=str((res or {}).get("error", "load failed")))
+            else:
+                _state["loaded"].append(mid)
+                if _log:
+                    _log(trigger="preload", requested=mid, action="loaded")
         except Exception as e:
             _state["refused"].append(mid)
             if _log:
