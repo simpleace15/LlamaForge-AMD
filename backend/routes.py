@@ -27,6 +27,7 @@ import wsl, vllm_ctl, vllm_registry, vllm_setup, vllm_job, vllm_hub, vllm_downlo
 import gguf, diag, backends
 import config_watcher
 import feed
+import recipes
 import batchapi
 import batchrun
 import metrics as metrics_mod
@@ -2397,6 +2398,64 @@ def get_v1_batch_item_dispatch(req):
     return sub(req)
 
 
+# ---------------------------------------------------- shared recipes (port 4)
+# upstream's recipes module (trust boundary + shareable-knob allowlist) with
+# the fork wiring: a recipe imports as a NAMED PRESET (applies on any model
+# from the Models tab); a preset + optional model context exports as one.
+def _recipe_knobs():
+    """knob_index of the live schema - without it only canonical allowlisted
+    names pass (aliases can't be told from unknown flags)."""
+    try:
+        return recipes.knob_index(schema()) or None
+    except Exception:
+        return None
+
+
+def _preset_recipe(name, settings, model_id="", model_path=""):
+    """Build a shareable recipe from this fork's preset store."""
+    return recipes.export(name,
+                          {"model": model_id or "any", "preset": name},
+                          {"model": model_path},
+                          {name: settings},
+                          [], _recipe_knobs())
+
+
+def post_recipes_import(req):
+    """Validate + install an untrusted recipe as a panel preset."""
+    src = req.body.get("recipe")
+    if isinstance(src, str):
+        import json as _json
+        try:
+            src = _json.loads(src)
+        except ValueError:
+            raise ApiError(400, "that isn't recipe JSON")
+    try:
+        r = recipes.parse(src, _recipe_knobs())
+    except ValueError as e:
+        raise ApiError(400, str(e))
+    presets = config.save_preset(recipes.unique_name(
+        r["name"], config.get_presets() or {}),
+        {k: v for k, v in r["settings"].items()})
+    return 200, {"ok": True, "preset": r["name"],
+                 "settings": r["settings"], "dropped": r["dropped"],
+                 "model": r["model"], "presets": sorted(presets)}
+
+
+def post_recipes_export(req):
+    """Export one preset as a shareable recipe; model context optional."""
+    name = req.body.get("name", "")
+    settings = (cfg().get("presets") or {}).get(name)
+    if settings is None:
+        raise ApiError(404, f"unknown preset: {name}")
+    try:
+        recipe = _preset_recipe(name, settings,
+                                req.body.get("model_id") or "",
+                                req.body.get("model_path") or "")
+    except ValueError as e:
+        raise ApiError(400, str(e))
+    return 200, {"ok": True, "recipe": recipe}
+
+
 # /v1/files + /v1/batches (Batch API port): exact + prefix routes. POST
 # /v1/files carries a raw multipart body, so it dispatches from
 # POST_RAW_ROUTES before the JSON body parse in server.py.
@@ -2404,6 +2463,9 @@ GET_ROUTES["/v1/files"] = get_v1_files
 GET_ROUTES["/v1/batches"] = get_v1_batches
 POST_ROUTES["/v1/batches"] = post_v1_batches
 POST_RAW_ROUTES = {"/v1/files": post_v1_files}
+
+POST_ROUTES["/api/recipes/import"] = post_recipes_import
+POST_ROUTES["/api/recipes/export"] = post_recipes_export
 
 PREFIX_GET_ROUTES = {
     "/v1/files/":   get_v1_batch_file_dispatch,
