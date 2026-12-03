@@ -92,6 +92,10 @@ DEFAULTS = {
     "watch_config_quiet_secs": 1.5,           # file must be stable this long before applying
     "reload_busy_grace_secs": 15.0,           # model with activity newer than this = busy, defer
     "metrics_enabled": True,                  # panel-side Prometheus /metrics exposition
+    "coresidency_enabled": True,              # fit-checks + arbitration on panel loads
+    "coresidency_auto_evict": True,           # free room by evicting lowest-value resident (logged)
+    "coresidency_pools": {},                  # name -> {device, limit_mib}; default = aggregate
+    "slot_specs": {},                         # mid -> {pool, weight_mib, kv_at_full_mib, allow, deny}
 }
 
 def load():

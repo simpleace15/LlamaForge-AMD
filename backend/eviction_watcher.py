@@ -24,6 +24,8 @@ LOG_PATH = os.path.join(ROOT, "logs", "evictions.jsonl")
 _pool_usage   = None      # fn() -> (used_gib, total_gib) | (None, None)
 _router_models = None     # fn() -> (status, data)  (routes.router("/models"))
 _unload       = None      # fn(model_id) -> (status, data)
+_device_usage = None      # fn() -> {pdevice: (used_gib, total_gib)} | None (item 4)
+_dev_map      = None      # fn() -> {mid: [pdevice, ...]} | None (item 4)
 _clock        = time.time
 
 _cooldown   = {}          # model_id -> last eviction time
@@ -32,16 +34,17 @@ _last_plan  = {"ts": 0.0, "pool_used": None, "pool_total": None, "pool_pct": Non
                "evict": [], "reason": "watcher not started yet"}
 
 
-def _inject(pool_usage, router_models, unload, clock=time.time):
+def _inject(pool_usage, router_models, unload, clock=time.time,
+            device_usage=None, dev_map=None):
     """Swap the I/O edges (used by the dashboard wiring and by tests)."""
-    global _pool_usage, _router_models, _unload, _clock
+    global _pool_usage, _router_models, _unload, _clock, _device_usage, _dev_map
     _pool_usage, _router_models, _unload = pool_usage, router_models, unload
     _clock = clock
+    _device_usage, _dev_map = device_usage, dev_map
 
 
 def pool_usage():
     """(used_gib, total_gib) across the AMD pool, or (None, None).
-
     Prefers rocm-smi's per-card JSON (flat or nested VRAM keys, both seen in
     the wild); falls back to KFD topology totals with used=0 - which the
     policy treats as under-threshold, so eviction never fires on guesses.
@@ -72,6 +75,37 @@ def pool_usage():
     except Exception:
         pass
     return None, None
+
+
+def device_pool_usage():
+    """{pdevice: (used_gib, total_gib)} per AMD card (item 4), PCI-keyed via
+    the /sys card map; None when the rig has per-card telemetry but the PCI
+    mapping is unavailable (per-pool relief then stays dormant, aggregate
+    relief keeps working)."""
+    try:
+        import subprocess, json as _json
+        out = subprocess.run(["rocm-smi", "--showmeminfo", "vram", "--json"],
+                             capture_output=True, text=True, timeout=8)
+        if out.returncode != 0 or not out.stdout.strip():
+            return None
+        cards = _json.loads(out.stdout)
+        import metrics
+        pci = metrics.amd_card_pci_map()
+        per = {}
+        for card_id, card in cards.items():
+            digits = "".join(ch for ch in str(card_id) if ch.isdigit())
+            idx = int(digits) if digits else None
+            vram = card.get("VRAM") or {}
+            total_b = int(float(vram.get("Total Memory (B)")
+                                or card.get("VRAM Total Memory (B)", 0) or 0))
+            used_b = int(float(vram.get("Total Used Memory (B)")
+                               or card.get("VRAM Total Used Memory (B)", 0) or 0))
+            if not total_b or idx is None or idx not in pci:
+                continue
+            per["pci:" + pci[idx]] = (used_b / 1024**3, total_b / 1024**3)
+        return per or None
+    except Exception:
+        return None
 
 
 def idle_secs_of(model_id, tracker=None):
@@ -169,7 +203,79 @@ def tick(now=None):
     _last_plan.update(ts=now, pool_used=used, pool_total=total,
                       pool_pct=c.get("eviction_pool_pct"),
                       evict=list(plan.evict), reason=plan.reason or "under threshold")
+    _pool_tick(now, c)
     return plan
+
+
+def _pool_tick(now, c):
+    """Additive per-pool relief (v2 item 4): declared device pools with a
+    working per-device telemetry + fdinfo placement get their own pressure
+    pass against the SAME pure engine; decisions land in coresidency.jsonl.
+    Aggregate pools keep the legacy path above; unknown-placement residents
+    count toward every pool (conservative)."""
+    if not c.get("coresidency_enabled", True):
+        return
+    if _device_usage is None or _dev_map is None:
+        return
+    try:
+        import coresidency as co
+        _, resident = _router_models() if _router_models else (None, {})
+        if resident is None:
+            return
+        states = {}
+        for m in (resident or {}).get("data", []):
+            rid = m.get("id")
+            if not rid or rid == "default":
+                continue
+            val = ((m.get("status") or {}).get("value")) or ""
+            if val in ("loaded", "sleeping"):
+                states[rid] = {"state": val}
+        if not states:
+            return
+        overloads = co.per_pool_overloads(
+            states, _device_usage() or {}, _dev_map() or {},
+            co.slot_specs(c), {}, cfg=c)
+    except Exception:
+        return
+    for ov in overloads:
+        victims, overrides = _victims_with_overrides(list(ov["victims"]))
+        plan = eviction.plan_pressure_relief(
+            victims=victims, pool_used_gib=ov["used_gib"],
+            pool_total_gib=ov["total_gib"], pool_pct=ov["pct"],
+            idle_secs=c.get("eviction_idle_secs",
+                            config.DEFAULTS["eviction_idle_secs"]),
+            now=now, cooldown=dict(_cooldown),
+            cooldown_secs=c.get("eviction_cooldown_secs",
+                                config.DEFAULTS["eviction_cooldown_secs"]),
+            idle_overrides=overrides)
+        for mid in plan.evict:
+            if mid in busy_models_safe():
+                continue
+            try:
+                _unload(mid)
+                with _cooldown_lock:
+                    _cooldown[mid] = now
+            except Exception:
+                continue
+        if plan.evict:
+            co.log_decision(trigger="pool-watch", pool=ov["pool"],
+                            device=ov["device"], evicted=plan.evict,
+                            action="relief", reason=plan.reason)
+
+
+def busy_models_safe():
+    """Best-effort busy set for pool relief (REQUEST > EVICT)."""
+    try:
+        import config_watcher
+        st, data = _router_models()
+        res = {m["id"]: (m.get("status") or {}).get("value")
+               for m in (data or {}).get("data", [])
+               if m.get("id") and m.get("id") != "default"}
+        return set(config_watcher.busy_models(
+            list(res), float(config.load().get("reload_busy_grace_secs") or 15.0),
+            res=res))
+    except Exception:
+        return set()
 
 
 def _log_decisions(now, plan, used, total, pool_pct, trigger):

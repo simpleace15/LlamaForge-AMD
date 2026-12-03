@@ -24,6 +24,14 @@ See [Configuration](config.md) (`watch_config_*`, `reload_busy_grace_secs`).
 
 `GET /metrics` on the panel port now serves a Prometheus exposition (`metrics_enabled`, on by default). Slot-level families (`llamaforge_slot_*`, `llamaforge_model_*`) carry residency, last activity and lifetime token/run counters; `llamaforge_slot_vram_bytes` attributes each child's VRAM per PCI device via amdgpu `fdinfo`; card-level families (`llamaforge_gpu_*`) carry VRAM/temp/util keyed by PCI device, sourced from the same telemetry the dashboard meters use.
 
+## Playground, live logs, slot status board
+
+Three UI additions in the llama-swap spirit: a **Playground** tab (streaming chat through the panel proxy with TTFT/tok/s readout), a **Logs** tab (live router log over SSE at `/api/router/log/stream`, filterable), and a **Slots** strip at the top of Stats (`/api/slots`: live per-slot state, child pid, per-device VRAM attribution, lifetime counters).
+
+## Declarative co-residency (pools + fit-checks)
+
+Capacity is now declarative instead of tribal knowledge: declare `coresidency_pools` (per-device, e.g. `pci:0000:83:00.0`) and optional `slot_specs` (pool, weight, KV-at-full, allow/deny) in `config.json`, and panel loads that would exceed a pool are **refused with a numbered reason** — never silently shrunk. With `coresidency_auto_evict` (default on), making room evicts the lowest-value resident (your existing `eviction_policy` priorities decide value; `never` slots like embeddings are near-immortal, busy slots are untouchable, and a request never displaces a resident of equal or higher value), and every decision lands in `logs/coresidency.jsonl`. The eviction watcher gains per-pool relief for declared device pools (fdinfo places each child on its GPU; aggregate relief is unchanged). Sleeping residents pay weight-only in the accounting. Unlisted slots and undeclared pools keep today's free co-residency.
+
 ## ik_llama as a second llama-family engine
 
 The Build tab now builds and drives **ik_llama.cpp** alongside stock llama.cpp, switched with one control (`POST /api/engine/switch`). The switch is gated on a capability probe: a binary whose `llama-server` lacks router mode (`--models-preset`) is refused with an explanation rather than taking the router down, and ik_llama keeps its own `models.ini` registry (a `-ikllama` sibling of the main one). Per-model tuning comes along automatically because the knob schema is parsed from whichever binary is active.

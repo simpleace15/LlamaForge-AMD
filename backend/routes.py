@@ -27,6 +27,7 @@ import wsl, vllm_ctl, vllm_registry, vllm_setup, vllm_job, vllm_hub, vllm_downlo
 import gguf, diag, backends
 import config_watcher
 import metrics as metrics_mod
+import coresidency
 from builder import BuildManager
 
 # vLLM is managed through WSL2, so the whole vLLM surface is Windows-only.
@@ -1250,7 +1251,57 @@ def post_save(req):
     return 200, {"ok": True, "was_running": running, "reload": rel}
 
 
+def _coresidency_gate(mid):
+    """Fit-check + arbitration for panel-initiated loads (v2 item 4).
+
+    Returns silently to proceed; raises ApiError(409) with a numbered reason
+    on refusal (never a silent shrink). May evict lowest-value residents
+    (logged to logs/coresidency.jsonl) when coresidency_auto_evict is on.
+    Busy residents (item-1 busy gate) are never eviction targets."""
+    import time
+    import eviction_watcher
+    c = cfg()
+    if not c.get("coresidency_enabled", True):
+        return
+    st, data = router("/models")
+    if st != 200:
+        return                        # cannot see residency -> do not block
+    residents = {}
+    for m in (data or {}).get("data", []):
+        rid = m.get("id")
+        if not rid or rid == "default" or rid == mid:
+            continue
+        val = ((m.get("status") or {}).get("value")) or ""
+        if val in ("loaded", "sleeping"):
+            residents[rid] = {"state": val}
+    if not residents:
+        return
+    try:
+        busy = set(config_watcher.busy_models(
+            list(residents), float(c.get("reload_busy_grace_secs") or 15.0)))
+    except Exception:
+        busy = set()
+    decision = coresidency.fit_or_free(
+        mid, residents, coresidency.slot_specs(c), coresidency.pools(c),
+        config.read_sections(), cfg=c, busy=busy,
+        cooldown=dict(eviction_watcher._cooldown), now=time.time())
+    if decision["ok"]:
+        for victim in decision["evict"]:
+            router("/models/unload", "POST", {"model": victim})
+        if decision["evict"]:
+            coresidency.log_decision(trigger="load", requested=mid,
+                                     evicted=decision["evict"],
+                                     action="auto-evict", busy=sorted(busy),
+                                     reason=decision["reason"])
+        return
+    coresidency.log_decision(trigger="load", requested=mid, evicted=[],
+                             action="refused", busy=sorted(busy),
+                             reason=decision["reason"])
+    raise ApiError(409, f"won't fit: {decision['reason']}")
+
+
 def post_load(req):
+    _coresidency_gate(req.body.get("model") or "")
     code, res = router("/models/load", "POST", {"model": req.body.get("model")})
     return (200 if code == 200 else 400), res
 
@@ -1614,6 +1665,8 @@ CONFIG_WRITABLE = {
     "watch_config_quiet_secs": _v_num01,
     "reload_busy_grace_secs":  _v_reload_grace,
     "metrics_enabled":         _v_boolish,
+    "coresidency_enabled":     _v_boolish,
+    "coresidency_auto_evict":  _v_boolish,
 }
 
 

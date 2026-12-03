@@ -61,8 +61,12 @@ order: 1
 | `watch_config_quiet_secs` | number | `1.5` | A file must be stable this long before the watcher applies it (debounce for multi-save editors). |
 | `reload_busy_grace_secs` | number | `15.0` | Reconciles defer while an affected model is mid-request; the gate reads the child's live `/slots` state first, falling back to the in-flight gauge and token-counter freshness. |
 | `metrics_enabled` | bool | `True` | Prometheus exposition at `GET /metrics` on the panel port: slot residency + lifetime token/run counters, per-slot per-GPU VRAM (amdgpu fdinfo), per-card temp/util/VRAM keyed by PCI device. |
+| `coresidency_enabled` | bool | `True` | Fit-checks + arbitration on panel-initiated loads. With no pools declared, behavior is unchanged (free co-residency). |
+| `coresidency_auto_evict` | bool | `True` | When a declared pool is full, free room by evicting the lowest-value resident (logged to `logs/coresidency.jsonl`). Busy slots and `never`-priority slots are never displaced, and a request never displaces a resident of equal or higher value. |
+| `coresidency_pools` | object | `{}` | name → `{device, limit_mib}` capacity pools. `device` matches the child's PCI device (`0000:83:00.0`, from fdinfo) or is empty for the aggregate pool; `limit_mib` 0/omitted = no cap. Hand-edit `config.json` (the UI does not edit complex shapes). |
+| `slot_specs` | object | `{}` | mid → `{pool, weight_mib, kv_at_full_mib, allow, deny}`. Unlisted slots auto-weight from the GGUF file size, belong to no capped pool, and keep free co-residency. |
 
-50 keys total, matching `DEFAULTS` in `backend/config.py`.
+54 keys total, matching `DEFAULTS` in `backend/config.py`.
 
 ## Loading and saving
 

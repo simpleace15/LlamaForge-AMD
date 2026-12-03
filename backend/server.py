@@ -375,7 +375,10 @@ def main():
         router_models=lambda: routes.router("/models"),
         unload=lambda mid: routes.router("/models/unload", "POST",
                                          {"model": mid}),
-        clock=__import__("time").time)
+        clock=__import__("time").time,
+        # item 4: per-pool relief edges (device usage + fdinfo placement)
+        device_usage=eviction_watcher.device_pool_usage,
+        dev_map=lambda: __import__("coresidency").device_map())
     eviction_watcher.start()
     try:                    # config-dir watch: external edits apply hot (busy-safe)
         import config_watcher
