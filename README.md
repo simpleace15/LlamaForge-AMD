@@ -63,7 +63,7 @@ Advanced exposes every server flag.
 | View | What it does |
 |-----|--------------|
 | **Models** | Every model on your machine in one list with live GPU VRAM/util/temp meters (used **and** free). Expand a model to edit all **~220 llama.cpp knobs** (context, KV-cache type, speculative decoding, tensor split, sampling, rope, ...), grouped and searchable, with the file path, on-disk size, and a **GGUF metadata card** (architecture, parameters, quantization, trained context, layers, attention heads, rope). Save hot-reloads with no restart; **quick-load/unload right from the row header**, with load requests **queued** so a second load waits its turn. A failed load shows the **real error inline with a suggested fix** instead of making you scroll the log. Save any knob set as a **named preset** and apply it to any model in one click, **compare** 2–3 models side-by-side to see what differs, and copy a ready-to-paste **curl / OpenAI-client / JSON** snippet per model. A **Refine** button benchmarks knob variants with real completion requests and applies the fastest config. A full **keyboard map** drives the view, and the expanded row + unsaved edits persist across reloads. |
-| **Stats** | Per-model usage tracked from the router's own metrics: tokens processed, average generation speed (tok/s), run counts, time loaded, and a stacked prompt/generated activity chart (14- or 30-day). Live throughput while a model runs. Resettable. (Totals are per-model across all clients — per-request/per-IP isn't shown because clients hit the router directly, so the dashboard never sees individual request origins.) |
+| **Stats** | Per-model usage tracked from the router's own metrics: tokens processed, average generation speed (tok/s), run counts, time loaded, and a stacked prompt/generated activity chart (14- or 30-day). Live throughput while a model runs. A **Slots strip** up top shows every slot's live state chip (loaded / loading / sleeping / failed), child PID, per-GPU VRAM attribution, and the active **routing profile**. Resettable. (Totals are per-model across all clients — per-request/per-IP isn't shown because clients hit the router directly, so the dashboard never sees individual request origins.) Prometheus users get the same data at `GET /metrics` on the panel port. |
 | **Discover** | Search **huggingface.co** for **GGUF** (llama.cpp) or **safetensors** (vLLM) models (newest / most downloaded / most liked). Every quant is rated against your hardware - **FITS / TIGHT / CPU OFFLOAD** (offload-aware, so a big MoE that runs fast with experts on CPU isn't mislabeled) - before you download, and each result is tagged with the platforms it runs on plus **GATED** and **INSTALLED** badges. One click streams the download (multi-shard + vision mmproj handled) with live speed/ETA, **pause/resume** (large downloads resume via HTTP range instead of restarting from zero) and cancel, then registers it in your registry. |
 | **Build / Update** | Shows your current llama.cpp commit, checks GitHub for how far behind you are (cached, so opening the view doesn't re-hit GitHub every time — with a manual **Check GitHub now**), and rebuilds via CMake with flags **auto-detected for your CPU/GPU/Apple Silicon** (CUDA arch, AVX-512, quantized-KV flash attention, or Metal). Prior binaries are backed up; the build streams live and reports its duration. Also tracks the installed **vLLM** version against PyPI and updates it in place. |
 | **Setup** | Checks prerequisites (Git, CMake, Ninja, Python, C++ compiler, CUDA), installs missing ones **with your permission** (winget/choco on Windows, Homebrew on macOS; exact commands shown on Linux — the dashboard never runs `sudo`) or links official downloads. Detects hardware and scans your drives (or `$HOME` + mounts) for existing GGUF models. **Check for deleted models** prunes registry entries whose file has since been removed from disk. Installs the **vLLM** backend into WSL2 (Windows), and lets you pick a **favourite model to auto-load on launch**. |
@@ -83,6 +83,11 @@ wires popular coding agents up in one click:
   scoped to `127.0.0.1`; any file it touches is backed up first).
 - **Load/unload** endpoints let an agent swap models on demand, and the **Context
   Wiki** can inject standing project knowledge into every request.
+- **Routing profiles** map public model ids to real slots ("my app asks for
+  `voice-fast`, the panel serves slot `b`") — switched by API without restarting
+  any model, reflected in `/v1/models`, with unpinned callers unaffected.
+- New **Dashboard tabs**: a token-streaming **Playground** (TTFT/tok/s readout)
+  and a **live log** view, plus a `GET /api/router/log/stream` SSE endpoint.
 
 ## Themes & accessibility
 
@@ -361,6 +366,11 @@ All machine-specific paths live in `config.json` (see `config.example.json`):
 | `theme` / `cvd` | appearance: `theme` = `""` (follow OS) / `light` / `dark`, `cvd` = colorblind-safe on/off (also toggled in the sidebar) |
 | `anthropic_shim_enabled` / `anthropic_default_model` | serve the Anthropic-compatible `/v1/messages` endpoint, and the model it falls back to |
 | `wiki_dir` / `wiki_profiles` / `wiki_active` | Context Wiki: the docs directory, named profiles, and the active profile per model |
+| `metrics_enabled` | Prometheus exposition at `GET /metrics` on the panel port (default on) |
+| `watch_config_enabled` / `watch_config_poll_secs` / `watch_config_quiet_secs` / `reload_busy_grace_secs` | hot-reload of `models.ini` edits, incl. files edited outside the dashboard; busy models defer the apply |
+| `coresidency_enabled` / `coresidency_auto_evict` / `coresidency_pools` / `slot_specs` | declarative co-residency: capacity pools per GPU, refused loads with the arithmetic, value-ordered auto-evict (audited in `logs/coresidency.jsonl`) |
+| `preload_slots` | slots preloaded once the router is ready at launch (fit-checked; failures log and skip) |
+| `active_profile` / `profiles` | routing profiles: public model id → slot pins, `POST /api/profiles/switch` to change on the fly |
 
 Most of these are managed from the dashboard (Setup, Build, the Models view, and the
 sidebar controls), so you rarely edit `config.json` by hand. The full key list is in
@@ -399,10 +409,19 @@ for partial builds — on top of **Lite / Advanced modes** with a guided first r
 hardware **auto-tune**, an **Anthropic-compatible endpoint** with one-click **agent
 setup** (Claude Code / Codex / pi.dev), a **Context Wiki**, **light/dark +
 colorblind-safe** theming, in-app **documentation**, Linux/macOS support, and the
-**vLLM** backend (via WSL2 on Windows). Named **knob presets** and binding are the
-first steps toward single-click engine+model launch profiles. See
-[ROADMAP.md](ROADMAP.md) for what's shipped, in progress, and planned — it's an early
-preview, so priorities follow feedback.
+**vLLM** backend (via WSL2 on Windows).
+
+**v2 (llama-swap parity, Dec 2026):** busy-safe **config hot-reload** (external
+`models.ini` edits apply themselves; saves defer while a model is generating), a
+**Prometheus `/metrics` endpoint** with per-slot per-GPU VRAM attribution and
+Per-GPU card monitors, a **Playground** chat tab with token streaming and TTFT
+readout, a **live SSE log** view, a **Slots status board**, declarative
+**co-residency governance** (capacity pools, refused loads with the arithmetic,
+value-ordered auto-evict), **startup preloads**, and **routing profiles**
+(public model id → slot pins, switched without restarting anything). Named
+**knob presets** and binding remain the first steps toward single-click
+engine+model launch profiles. See [ROADMAP.md](ROADMAP.md) for what's shipped, in
+progress, and planned — it's an early preview, so priorities follow feedback.
 
 ## Credits & license
 
