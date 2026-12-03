@@ -209,6 +209,18 @@ def _model_rows():
 
 
 # ------------------------------------------------------------------- scrape
+def slot_report(pid_root="/proc"):
+    """Per-slot dict for the UI status strip: router status, discovered child
+    pid + VRAM attribution, last activity and lifetime counters."""
+    slots = _model_rows()
+    pids = {} if _router_models is None else discover_slot_pids(pid_root)
+    for mid, det in slots.items():
+        mid_pid = pids.get(mid, 0)
+        det["pid"] = mid_pid
+        det["vram"] = child_vram_bytes(mid_pid, pid_root) if mid_pid else {}
+    return slots
+
+
 def scrape(pid_root="/proc", sysfs_root="/sys"):
     """Render the full exposition as text. Read-only; never raises."""
     now = _clock()

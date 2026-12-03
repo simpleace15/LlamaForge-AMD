@@ -32,6 +32,35 @@ function statCard(label, val) {
   return `<div class="gpu"><div class="stats" style="margin:0"><span>${esc(label)}</span></div><div style="font-family:var(--disp);font-weight:600;color:var(--ink-strong);font-size:22px;margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(val)}</div></div>`;
 }
 
+// Slots strip (llama-swap status-board parity): per-slot live state, child
+// pid and fdinfo VRAM attribution, rendered above the totals.
+function slotChip(state) {
+  const cls = {loaded: "ok", sleeping: "", unloaded: "", loading: "warn",
+               failed: "err"}[state || ""] ?? "";
+  return `<span class="chip ${cls}" style="margin:0">${esc(state || "?")}</span>`;
+}
+
+function slotsCard(slots) {
+  const names = Object.keys(slots || {}).sort();
+  if (!names.length) {
+    return `<div class="card"><h3>Slots</h3>
+      <div style="color:var(--ink-muted,#8a8d95);font-size:12px">router not reporting</div></div>`;
+  }
+  return `<div class="card"><h3>Slots</h3>
+    <div class="kv" style="gap:0">
+      ${names.map(mid => {
+        const s = slots[mid];
+        const vram = Object.entries(s.vram || {})
+          .map(([d, b]) => esc(d) + ": " + fmtNum(b/1048576) + " MiB").join(" · ")
+          || "-";
+        return `<div class="kv" style="border-bottom:1px solid var(--line,#2a2c31);padding:4px 0">
+          <span class="k">${esc(mid)} ${slotChip(s.status)}</span>
+          <span class="v" title="${esc(vram)}">pid ${esc(s.pid || 0)} · ${vram}</span>
+        </div>`;
+      }).join("")}
+    </div></div>`;
+}
+
 export async function loadStats(silent) {
   const v = $("#view-stats");
   if (!silent) setHTML(v, `<div class="skel">LOADING STATS...</div>`);
@@ -43,11 +72,14 @@ export async function loadStats(silent) {
     if (!silent) setHTML(v, `<div class="skel" style="color:var(--red)">BACKEND UNREACHABLE</div>`);
     return;
   }
+  let slots = null;
+  try { slots = await api("/api/slots"); } catch (e) { slots = null; }
   const t = s.totals, live = s.live;
   const rows = [...s.per_model].sort((a,b) => (b[statsSort]||0) - (a[statsSort]||0));
   const daily = s.daily.slice(-statsRange);
   const maxDaily = Math.max(1, ...daily.map(d => d.prompt + d.generated));
   setHTML(v, `
+    ${slotsCard(slots)}
     <div class="gpus" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
       ${statCard("Tokens processed", fmtNum(t.tokens))}
       ${statCard("Generated", fmtNum(t.generated))}

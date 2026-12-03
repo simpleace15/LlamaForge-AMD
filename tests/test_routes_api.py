@@ -52,6 +52,17 @@ class ConfigAllowlistTest(unittest.TestCase):
         self.assertEqual(payload, "llamaforge_up 1\n")
         self.assertTrue(ctype.startswith("text/plain; version=0.0.4"))
 
+    def test_slots_endpoint_shape(self):
+        with mock.patch.object(routes.metrics_mod, "slot_report",
+                               return_value={"a": {"status": "loaded",
+                                                   "pid": 42,
+                                                   "vram": {"0000:83:00.0": 1},
+                                                   "runs": 3}}):
+            st, out = routes.get_slots(Req(body={}))
+        self.assertEqual(st, 200)
+        self.assertEqual(out["a"]["pid"], 42)
+        self.assertIn("vram", out["a"])
+
     def test_refuses_executable_path_keys(self):
         """The RCE path: set server_bin, then GET /api/schema runs it."""
         for key in ("server_bin", "llama_src", "build_dir", "models_ini",

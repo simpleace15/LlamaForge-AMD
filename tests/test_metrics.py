@@ -130,6 +130,22 @@ class MetricsTest(unittest.TestCase):
         text = metrics.scrape(self.proc, self.sysf)
         self.assertNotIn("pdevice=", text)
 
+    def test_slot_report_merges_status_pid_vram(self):
+        _mk_proc(self.proc, 7007,
+                 ["/x/llama-server", "--alias", "a", "--port", "1"], {
+                     3: {"client": "9", "pdev": "0000:83:00.0", "kib": 64}})
+        self._wire([{"id": "a", "status": {"value": "loaded", "args": []}}],
+                   [])
+        import stats
+        with stats.TRACKER.lock:
+            stats.TRACKER.data["models"] = {"a": {"prompt": 5, "generated": 7,
+                                                  "runs": 1, "last_used": 99.0}}
+        rep = metrics.slot_report(self.proc)
+        self.assertEqual(rep["a"]["pid"], 7007)
+        self.assertEqual(rep["a"]["status"], "loaded")
+        self.assertEqual(rep["a"]["vram"], {"0000:83:00.0": 64 * 1024})
+        self.assertEqual(rep["a"]["runs"], 1.0)
+
     def test_scrape_card_index_without_pci_falls_back_to_cardN(self):
         self._wire([], [{"index": 5, "name": "?", "used": 1, "total": 2,
                          "util": 0, "temp": 0}])

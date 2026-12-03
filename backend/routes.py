@@ -944,6 +944,12 @@ def get_reload(req):
     return 200, config_watcher.status()
 
 
+def get_slots(req):
+    """Live per-slot state for the status strip: router status, child pid,
+    VRAM by PCI device, last activity and lifetime counters."""
+    return 200, metrics_mod.slot_report()
+
+
 def get_metrics(req):
     """Prometheus exposition on the panel (llama-swap /metrics parity)."""
     if not cfg().get("metrics_enabled", True):
@@ -1916,6 +1922,7 @@ GET_ROUTES = {
     "/api/hub/progress":      get_hub_progress,
     "/api/router/log":        get_router_log,
     "/api/reload":             get_reload,
+    "/api/slots":              get_slots,
     "/metrics":                get_metrics,
     "/api/stats":             get_stats,
     "/api/eviction":          get_eviction,

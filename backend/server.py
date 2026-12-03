@@ -162,6 +162,8 @@ class H(BaseHTTPRequestHandler):
             return self._static_module(p[len("/web/"):])
         if p.startswith("/docs/img/"):
             return self._docs_image(p[len("/docs/img/"):])
+        if p == "/api/router/log/stream":
+            return self._log_stream(qs)
 
         handler = routes.GET_ROUTES.get(p)
         if not handler:
@@ -265,6 +267,33 @@ class H(BaseHTTPRequestHandler):
             except Exception:
                 pass
         return write
+
+    def _log_stream(self, qs):
+        """Live router-log tail as SSE (llama-swap log parity): one seed frame,
+        then a frame whenever the tail changes. The loop ends when the client
+        disconnects (write raises) — unlike _writer, errors are NOT swallowed
+        here on purpose."""
+        import time
+        seed = max(int(qs.get("lines", "120") or 120), 0)
+        self._begin_stream()
+        tail = routes.router_log_tail(seed)
+
+        def push(obj):
+            self.wfile.write(("data: " + json.dumps(obj) + "\n\n").encode())
+            self.wfile.flush()
+
+        try:
+            push({"lines": tail.splitlines()})
+            while True:
+                time.sleep(1.0)
+                new = routes.router_log_tail(60)
+                if new.splitlines() != tail.splitlines():
+                    push({"lines": new.splitlines()[-40:]})
+                    tail = new
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except OSError:
+            pass
 
     def _anthropic_stream(self, body):
         model = routes._resolve_anthropic_model(body.get("model", ""))

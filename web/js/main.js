@@ -16,6 +16,8 @@ import { loadBuild } from "./build.js";
 import { loadSetup } from "./setup.js";
 import { loadContext } from "./context.js";
 import { loadDocs } from "./help.js";
+import { initPlayground } from "./playground.js";
+import { initLogs, loadLogs } from "./logs.js";
 import { initWizard } from "./wizard.js";
 import { initOnboarding } from "./onboarding.js";
 
@@ -27,6 +29,8 @@ ui.onTabShown("willrun", loadWillRun);
 ui.onTabShown("stats", stats.loadStats);
 ui.onTabShown("context", loadContext);
 ui.onTabShown("help", loadDocs);
+ui.onTabShown("playground", initPlayground);
+ui.onTabShown("logs", loadLogs);
 
 /* ---------- boot ---------- */
 ui.initTabs();
@@ -39,6 +43,8 @@ initWizard();
 initOnboarding();
 models.initModels();
 stats.initStats();
+initPlayground();
+initLogs();
 
 // deep-linkable tabs: #<tab> in the URL activates that tab (docs deep-links +
 // tools/shoot.py). Runs after initTabs() has wired the click handlers.
