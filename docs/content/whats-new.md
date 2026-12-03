@@ -36,6 +36,10 @@ Capacity is now declarative instead of tribal knowledge: declare `coresidency_po
 
 `preload_slots` names slots to ensure loaded once the router is up at panel start (a generalization of upstream per-section `load-on-startup`). Each preload goes through the co-residency gate and, on failure, is logged to `logs/coresidency.jsonl` and skipped — a bad preload never blocks router start, and lazy loads still work after.
 
+## Routing profiles
+
+`profiles` maps a profile name to "public id → real slot" pins; `active_profile` picks one (or `""` for none). While active, chat requests for a public id are served by its pinned slot — through the panel's chat proxy and through the swap proxy — and the proxy's `/v1/models` reflects the public names. **Switching profiles is a single config value: no child restarts**, and unpinned callers are unaffected. llama-swap's `/api/profiles` shape is mirrored (`GET /api/profiles` lists, `POST /api/profiles/switch {"profile": name}` switches, `POST /api/profiles/clear` unsets); the Stats board shows the active profile.
+
 ## ik_llama as a second llama-family engine
 
 The Build tab now builds and drives **ik_llama.cpp** alongside stock llama.cpp, switched with one control (`POST /api/engine/switch`). The switch is gated on a capability probe: a binary whose `llama-server` lacks router mode (`--models-preset`) is refused with an explanation rather than taking the router down, and ik_llama keeps its own `models.ini` registry (a `-ikllama` sibling of the main one). Per-model tuning comes along automatically because the knob schema is parsed from whichever binary is active.

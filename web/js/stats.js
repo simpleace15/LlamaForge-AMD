@@ -41,15 +41,25 @@ function slotChip(state) {
 }
 
 function slotsCard(slots) {
-  const names = Object.keys(slots || {}).sort();
+  const prof = (slots && typeof slots === "object" && slots.profile) || null;
+  const list = {};
+  if (slots && typeof slots === "object")
+    for (const [k, val] of Object.entries(slots))
+      if (k !== "profile") list[k] = val;
+  const names = Object.keys(list).sort();
+  const profTag = prof
+    ? (prof.active
+        ? ` <span class="chip ok" style="margin:0" title="routing profile ${esc(prof.active)} active: ${esc(Object.entries(prof.pins||{}).map(([p,r])=>p+" &rarr; "+r).join(", "))}">${esc(prof.active)}</span>`
+        : "")
+    : "";
   if (!names.length) {
     return `<div class="card"><h3>Slots</h3>
       <div style="color:var(--ink-muted,#8a8d95);font-size:12px">router not reporting</div></div>`;
   }
-  return `<div class="card"><h3>Slots</h3>
+  return `<div class="card"><h3>Slots${profTag}</h3>
     <div class="kv" style="gap:0">
       ${names.map(mid => {
-        const s = slots[mid];
+        const s = list[mid];
         const vram = Object.entries(s.vram || {})
           .map(([d, b]) => esc(d) + ": " + fmtNum(b/1048576) + " MiB").join(" · ")
           || "-";

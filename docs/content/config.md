@@ -66,8 +66,10 @@ order: 1
 | `coresidency_pools` | object | `{}` | name → `{device, limit_mib}` capacity pools. `device` matches the child's PCI device (`0000:83:00.0`, from fdinfo) or is empty for the aggregate pool; `limit_mib` 0/omitted = no cap. Hand-edit `config.json` (the UI does not edit complex shapes). |
 | `slot_specs` | object | `{}` | mid → `{pool, weight_mib, kv_at_full_mib, allow, deny}`. Unlisted slots auto-weight from the GGUF file size, belong to no capped pool, and keep free co-residency. |
 | `preload_slots` | list of str | `[]` | Slots to preload once the router is up at panel start (fit-checked through the co-residency gate; each preload failure is logged and skipped — a bad preload never blocks router start). |
+| `active_profile` | str | `""` | Active routing profile (item 5). `""` = no remapping; callers use real slot ids. UI-settable via `GET/POST /api/profiles*`. |
+| `profiles` | object | `{}` | name → `{"pins": {public_id: real_slot_id}}`. With a profile active, requests for a public id are served by the pinned slot (panel chat proxy and the swap proxy both rewrite), and `/v1/models` on the proxy reflects the pinned names. Switching profiles remaps request routing only — never restarts children. Hand-edit `config.json`. |
 
-55 keys total, matching `DEFAULTS` in `backend/config.py`.
+57 keys total, matching `DEFAULTS` in `backend/config.py`.
 
 ## Loading and saving
 

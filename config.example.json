@@ -20,5 +20,10 @@
   "watch_config_poll_secs": 2.0,
   "watch_config_quiet_secs": 1.5,
   "reload_busy_grace_secs": 15.0,
-  "metrics_enabled": true
+  "metrics_enabled": true,
+  "coresidency_enabled": true,
+  "coresidency_auto_evict": true,
+  "preload_slots": [],
+  "active_profile": "",
+  "profiles": {}
 }

@@ -652,7 +652,14 @@ def _router_openai(oai_body, stream=False):
     key = cfg().get("router_api_key", "")
     if key:
         headers["Authorization"] = "Bearer " + key
-    req = urllib.request.Request(url, data=json.dumps(oai_body).encode(),
+    body = dict(oai_body or {})
+    if isinstance(body.get("model"), str):
+        try:                    # routing profiles: public id -> pinned slot
+            import swap_proxy
+            body["model"] = swap_proxy.remap_model(body["model"])
+        except Exception:
+            pass
+    req = urllib.request.Request(url, data=json.dumps(body).encode(),
                                  method="POST", headers=headers)
     if stream:
         try:
@@ -948,7 +955,41 @@ def get_reload(req):
 def get_slots(req):
     """Live per-slot state for the status strip: router status, child pid,
     VRAM by PCI device, last activity and lifetime counters."""
-    return 200, metrics_mod.slot_report()
+    report = metrics_mod.slot_report()
+    c = cfg()
+    try:                    # routing profiles (item 5): active profile + pins
+        import swap_proxy
+        pins, name = swap_proxy.active_pins(c)
+        report["profile"] = {"active": name, "pins": pins}
+    except Exception:
+        report["profile"] = {"active": "", "pins": {}}
+    return 200, report
+
+
+def get_profiles(req):
+    """Routing profiles (item 5): list + which is active (llama-swap parity)."""
+    c = cfg()
+    return 200, {"active": c.get("active_profile", ""),
+                 "profiles": sorted((c.get("profiles") or {}).keys())}
+
+
+def post_profiles_switch(req):
+    """Switch the active profile instantly (config value only - no child
+    restarts; the remap reads the config per request)."""
+    name = str(req.body.get("profile", "") or "")
+    if not name:
+        raise ApiError(400, "profile name required; empty unsets (use DELETE)")
+    profiles = cfg().get("profiles") or {}
+    if name not in profiles:
+        raise ApiError(404, f"unknown profile {name!r} (known: {sorted(profiles)})")
+    config.update({"active_profile": name})
+    return 200, {"ok": True, "active": name}
+
+
+def post_profiles_clear(req):
+    """Drop the active profile ("" = free routing, callers use real ids)."""
+    config.update({"active_profile": ""})
+    return 200, {"ok": True, "active": ""}
 
 
 def get_metrics(req):
@@ -1667,6 +1708,7 @@ CONFIG_WRITABLE = {
     "metrics_enabled":         _v_boolish,
     "coresidency_enabled":     _v_boolish,
     "coresidency_auto_evict":  _v_boolish,
+    "active_profile":          _v_str,
 }
 
 
@@ -1975,6 +2017,8 @@ GET_ROUTES = {
     "/api/hub/progress":      get_hub_progress,
     "/api/router/log":        get_router_log,
     "/api/reload":             get_reload,
+    "/api/profiles":           get_profiles,
+    "/api/profiles/switch":    post_profiles_switch,
     "/api/slots":              get_slots,
     "/metrics":                get_metrics,
     "/api/stats":             get_stats,
@@ -2001,6 +2045,8 @@ GET_ROUTES = {
 POST_ROUTES = {
     # engine-agnostic (dispatch on the model's backend)
     "/api/reload/tick":         post_reload_tick,
+    "/api/profiles/switch":     post_profiles_switch,
+    "/api/profiles/clear":      post_profiles_clear,
     "/api/models/load":         post_model_load,
     "/api/models/unload":       post_model_unload,
     "/api/models/save":         post_model_save,

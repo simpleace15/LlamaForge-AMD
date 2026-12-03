@@ -39,6 +39,50 @@ _residency_lock = threading.Lock()
 _cooldown = {}              # shared cooldown map shape with the watcher
 
 
+# ------------------------------------------------------- routing profiles (5)
+def active_pins(cfg=None):
+    """({public_id: real_id}, active_name) for the active profile, or ({}, "")."""
+    c = cfg if cfg is not None else config.load()
+    name = c.get("active_profile") or ""
+    prof = (c.get("profiles") or {}).get(name)
+    if not isinstance(prof, dict):
+        return {}, name
+    pins = prof.get("pins") or {}
+    return {k: v for k, v in pins.items()
+            if isinstance(k, str) and isinstance(v, str)}, name
+
+
+def remap_model(model_id, cfg=None):
+    """Public model id -> the pinned real slot id; unchanged when no profile
+    is active or the id is unpinned (Hermes and unpinned callers are
+    unaffected - switching profiles never restarts children)."""
+    pins, _ = active_pins(cfg)
+    return pins.get(model_id, model_id)
+
+
+def reflect_models(payload, cfg=None):
+    """Rewrite an upstream /v1/models payload for the active profile: entries
+    whose id is a pin target show the public id instead. Unpinned entries pass
+    through. Returns the payload unchanged when no profile is active."""
+    pins, name = active_pins(cfg)
+    if not pins or not isinstance(payload, dict):
+        return payload
+    reverse = {}
+    for public, real in pins.items():
+        reverse.setdefault(real, public)
+    data = payload.get("data")
+    if not isinstance(data, list):
+        return payload
+    out = []
+    for m in data:
+        mid = m.get("id")
+        if mid in reverse:
+            m = dict(m)
+            m["id"] = reverse[mid]
+        out.append(m)
+    return dict(payload, data=out)
+
+
 def _inject(router_models, unload, clock=time.time, pool_usage=None):
     global _router_models, _unload, _clock, _pool_usage
     _router_models, _unload, _clock = router_models, unload, clock
@@ -221,7 +265,36 @@ class _ProxyHandler(BaseHTTPRequestHandler):
 
     # ---------- methods ----------
     def do_GET(self):
+        p = self.path.split("?")[0]
+        if p == "/v1/models":
+            st, payload = self._fetch_json_upstream("/v1/models")
+            if st is not None:
+                rewritten = reflect_models(
+                    payload, cfg=config.load())
+                body = json.dumps(rewritten).encode()
+                self.send_response(st)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("X-LlamaForge-Proxy", "1")
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                    self.wfile.flush()
+                except Exception:
+                    pass
+                return
         self._pass()
+
+    def _fetch_json_upstream(self, path):
+        """GET + parse one upstream JSON document; (None, None) on failure."""
+        import urllib.request as _ur
+        req = _ur.Request(self._router_url() + path, method="GET",
+                          headers={"Host": f"127.0.0.1:{config.load()['router_port']}"})
+        try:
+            with _ur.urlopen(req, timeout=15) as r:
+                return r.status, json.loads(r.read().decode(errors="replace"))
+        except Exception:
+            return None, None
 
     def do_DELETE(self):
         self._pass()
@@ -230,6 +303,8 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else None
         target = self._target_model(body)
+        body = self._apply_profile(body)     # public id -> pinned slot id
+        target = self._target_model(body) or target
 
         if target and self._generates(target):
             # (2) not resident -> make room BEFORE the load
@@ -349,6 +424,28 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             return json.loads(body).get("model")
         except Exception:
             return None
+
+    def _apply_profile(self, body):
+        """Rewrite the body's model field through the active profile. Returns
+        the original bytes unless a pin actually changes the id."""
+        try:
+            obj = json.loads(body)
+        except Exception:
+            return body
+        model = obj.get("model")
+        if not isinstance(model, str):
+            return body
+        real = remap_model(model)
+        if real == model:
+            return body
+        obj["model"] = real
+        payload = json.dumps(obj).encode()
+        # keep the client's framing honest: Content-Length is re-sent per hop
+        try:
+            self.headers["Content-Length"] = str(len(payload))
+        except Exception:
+            pass
+        return payload
 
     def _generates(self, model):
         """Paths where the model field drives a load (i.e. may need room)."""
