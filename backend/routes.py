@@ -26,6 +26,7 @@ import vram_predict
 import wsl, vllm_ctl, vllm_registry, vllm_setup, vllm_job, vllm_hub, vllm_download
 import gguf, diag, backends
 import config_watcher
+import metrics as metrics_mod
 from builder import BuildManager
 
 # vLLM is managed through WSL2, so the whole vLLM surface is Windows-only.
@@ -201,6 +202,12 @@ def router(path, method="GET", body=None, timeout=30):
 config_watcher._inject(
     router_models=lambda: router("/models"),
     reload_fn=lambda: router("/models?reload=1"),
+    clock=__import__("time").time)
+
+# panel-side /metrics sources (item 2): router status + AMD telemetry rows
+metrics_mod._inject(
+    router_models=lambda: router("/models"),
+    gpu_telemetry=lambda: _gpu_telemetry(),   # defined below; resolved lazily
     clock=__import__("time").time)
 
 
@@ -937,6 +944,14 @@ def get_reload(req):
     return 200, config_watcher.status()
 
 
+def get_metrics(req):
+    """Prometheus exposition on the panel (llama-swap /metrics parity)."""
+    if not cfg().get("metrics_enabled", True):
+        raise ApiError(404, "metrics disabled")
+    text = metrics_mod.scrape()
+    return 200, text, "text/plain; version=0.0.4; charset=utf-8"
+
+
 def post_reload_tick(req):
     """Force a reconcile pass now (busy gate honors ?force=1/body.force)."""
     force = (str(req.body.get("force", "")).lower() in ("1", "true", "yes")
@@ -1592,6 +1607,7 @@ CONFIG_WRITABLE = {
     "watch_config_poll_secs":  _v_num01,
     "watch_config_quiet_secs": _v_num01,
     "reload_busy_grace_secs":  _v_reload_grace,
+    "metrics_enabled":         _v_boolish,
 }
 
 
@@ -1900,6 +1916,7 @@ GET_ROUTES = {
     "/api/hub/progress":      get_hub_progress,
     "/api/router/log":        get_router_log,
     "/api/reload":             get_reload,
+    "/metrics":                get_metrics,
     "/api/stats":             get_stats,
     "/api/eviction":          get_eviction,
     "/api/scan/missing":      get_scan_missing,

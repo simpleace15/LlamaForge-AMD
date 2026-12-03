@@ -30,7 +30,27 @@ class ConfigAllowlistTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(self.saved["theme"], "dark")
         self.assertEqual(self.saved["ui_mode"], "advanced")
+
+    def test_metrics_enabled_round_trips_and_gate_works(self):
+        status, out = routes.post_config(Req(body={"metrics_enabled": False}))
+        self.assertEqual(status, 200)
         self.assertNotIn("rejected", out)
+        self.assertEqual(self.saved["metrics_enabled"], False)
+        with mock.patch.object(routes, "cfg", lambda: {"metrics_enabled": False}):
+            with self.assertRaises(routes.ApiError) as cm:
+                routes.get_metrics(Req(body={}))
+            self.assertEqual(cm.exception.status, 404)
+
+    def test_metrics_route_registered(self):
+        self.assertIn("/metrics", routes.GET_ROUTES)
+
+    def test_metrics_happy_path_content_type(self):
+        with mock.patch.object(routes.metrics_mod, "scrape",
+                               return_value="llamaforge_up 1\n"):
+            st, payload, ctype = routes.get_metrics(Req(body={}))
+        self.assertEqual(st, 200)
+        self.assertEqual(payload, "llamaforge_up 1\n")
+        self.assertTrue(ctype.startswith("text/plain; version=0.0.4"))
 
     def test_refuses_executable_path_keys(self):
         """The RCE path: set server_bin, then GET /api/schema runs it."""

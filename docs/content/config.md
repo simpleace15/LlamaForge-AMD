@@ -60,8 +60,9 @@ order: 1
 | `watch_config_poll_secs` | number | `2.0` | Watch cadence. |
 | `watch_config_quiet_secs` | number | `1.5` | A file must be stable this long before the watcher applies it (debounce for multi-save editors). |
 | `reload_busy_grace_secs` | number | `15.0` | Reconciles defer while an affected model is mid-request; the gate reads the child's live `/slots` state first, falling back to the in-flight gauge and token-counter freshness. |
+| `metrics_enabled` | bool | `True` | Prometheus exposition at `GET /metrics` on the panel port: slot residency + lifetime token/run counters, per-slot per-GPU VRAM (amdgpu fdinfo), per-card temp/util/VRAM keyed by PCI device. |
 
-49 keys total, matching `DEFAULTS` in `backend/config.py`.
+50 keys total, matching `DEFAULTS` in `backend/config.py`.
 
 ## Loading and saving
 

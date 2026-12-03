@@ -20,6 +20,10 @@ See [VRAM-Pressure Auto-Eviction](eviction.md).
 
 See [Configuration](config.md) (`watch_config_*`, `reload_busy_grace_secs`).
 
+## Panel /metrics (llama-swap parity)
+
+`GET /metrics` on the panel port now serves a Prometheus exposition (`metrics_enabled`, on by default). Slot-level families (`llamaforge_slot_*`, `llamaforge_model_*`) carry residency, last activity and lifetime token/run counters; `llamaforge_slot_vram_bytes` attributes each child's VRAM per PCI device via amdgpu `fdinfo`; card-level families (`llamaforge_gpu_*`) carry VRAM/temp/util keyed by PCI device, sourced from the same telemetry the dashboard meters use.
+
 ## ik_llama as a second llama-family engine
 
 The Build tab now builds and drives **ik_llama.cpp** alongside stock llama.cpp, switched with one control (`POST /api/engine/switch`). The switch is gated on a capability probe: a binary whose `llama-server` lacks router mode (`--models-preset`) is refused with an explanation rather than taking the router down, and ik_llama keeps its own `models.ini` registry (a `-ikllama` sibling of the main one). Per-model tuning comes along automatically because the knob schema is parsed from whichever binary is active.

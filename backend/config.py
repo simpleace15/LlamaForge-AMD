@@ -91,6 +91,7 @@ DEFAULTS = {
     "watch_config_poll_secs": 2.0,            # watcher cadence
     "watch_config_quiet_secs": 1.5,           # file must be stable this long before applying
     "reload_busy_grace_secs": 15.0,           # model with activity newer than this = busy, defer
+    "metrics_enabled": True,                  # panel-side Prometheus /metrics exposition
 }
 
 def load():
