@@ -80,11 +80,7 @@ desktop app now). Each port lands as its own self-contained module.
   (+4), `test_footprint.py` (+6), `test_mcp_server.py` (+8). Suite:
   **803 passed / 9 skipped / 8 subtests**.
 
-Wave-2 shortlist (assessed, not yet ported): `batchapi.py` + `batchrun.py`
-(OpenAI Batch API served by the panel — unmodified SDKs work), measured
-`footprint.py` (would replace our GGUF-size co-residency heuristic with real
-KV-at-load numbers), `mcp_server.py` (drive the panel over MCP),
-`recipes.py` (shareable knob profiles). Skipped as not fitting this fork:
+Wave-2 remainder (assessed, deliberately not ported): `elastic.py` + `gamemode.py`
 Elastic VRAM + Game mode (NVIDIA-only paths), Voice/TTS/STT (needs llama-tts
 in the image), Phone remote (security-sensitive), Windows install/login.
 
